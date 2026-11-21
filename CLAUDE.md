@@ -147,4 +147,8 @@ stormbootx boot test does not touch the shelf).
       Done in c824edd, cd068ee, 32a7434, c71015c + bb740a7 (test helper name clash, #24); sc-build passed
       (check.sh: 26+3+3+6+3 host tests; repro-check: identical images, f32cb637…). Pin asked on stormbootx#250.
 
+- [x] **#20 (P1, review 3e1f2d6020a9):** Start's rollback ignored a refused SNP uninstall and freed the NIC. Already
+      fixed by #19 (5a56137): the ExitBootServices event comes before the child, so nothing is rolled back after it is
+      published; a kept child keeps its NIC. Checked by sc-build of main (host test `test/publish.rs`).
+
 Open: jumbo frames (#7, stormbootx#165), ExitBootServices quiesce bounds (#15, stormbootx#219), more device IDs (#9).

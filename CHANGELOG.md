@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### 2026-11-21 (#20)
+- **fix (already in 5a56137, #19):** finding 3e1f2d6020a9, Start's rollback freeing the NIC after an ignored refused SNP uninstall. Start creates the ExitBootServices event before publishing the child, so no rollback follows a published child, and a child the firmware will not let go of is kept with its NIC and PCI I/O for `Stop` (`test/publish.rs`: `a_refused_uninstall_keeps_the_child_as_it_was`, `an_install_that_cannot_be_undone_keeps_the_child`). No code change.
+
 ### 2026-11-21 (#22)
 - **fix:** host test helper `pplm_fec` no longer clashes with `pplm_read` (#24); sc-build of bb740a7 passed (check.sh), repro-check of c71015c reproducible. Pin asked on stormbootx#250.
 - **fix:** `Cmdq::new` and `Eth::open` allocate their DMA buffers all or none (`DmaBuf::all`, `src/unwind.rs`, host test `test/unwind.rs`): a failed allocation frees the ones before it instead of leaking them (finding 0368e57226f3).
