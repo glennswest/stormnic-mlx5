@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### 2026-11-21 (#21)
+- **fix:** The PPLM 25G and 50G FEC admins are set as a pair, which the adb requires to hold the same value: both to RS when both caps offer RS, else neither is touched (`pplm::partner`, `pplm::offered`). Before this, a cap skew built a write with 25G RS and 50G auto, which the firmware may refuse whole. Such a port says `FEC FAILED: … not set: 25g and 50g admin must match, and the firmware offers no rs override for 50g (cap …; 25g cap …)` (`FecResult::Unpaired`). Host tests `pplm_sets_25g_and_50g_together_or_not_at_all` and cap-skew cases in `test/layout.rs` (finding 8a117b461612).
+
 ### 2026-11-21 (#20)
 - **fix (already in 5a56137, #19):** finding 3e1f2d6020a9, Start's rollback freeing the NIC after an ignored refused SNP uninstall. Start creates the ExitBootServices event before publishing the child, so no rollback follows a published child, and a child the firmware will not let go of is kept with its NIC and PCI I/O for `Stop` (`test/publish.rs`: `a_refused_uninstall_keeps_the_child_as_it_was`, `an_install_that_cannot_be_undone_keeps_the_child`). No code change.
 

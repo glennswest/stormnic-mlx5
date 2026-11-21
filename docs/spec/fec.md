@@ -45,7 +45,14 @@ b+n-1..b counted from the dword's LSB, the PRM's own numbering: adb PAOS
 | 24h | 15:0 / 31:16 | fec_override_admin_50g_1x / _100g_2x | same |
 
 adb: "25g_fec_override_admin and 50g_fec_override_admin must be set with the
-same value" (both RS here).
+same value" (both RS here). So the driver sets them as a pair (`pplm::partner`,
+`pplm::offered`; finding 8a117b461612, #21): both to RS when both caps offer
+RS, else neither is touched. A write whose two admins differ breaks the
+register's contract, and the firmware may refuse all of it, losing the other
+speeds' standards too. A port at 25G (or 50G) whose cap offers RS while its
+partner's does not is `FEC FAILED: standard rs for … not set: 25g and 50g admin
+must match, and the firmware offers no rs override for 50g (cap 0x3; 25g cap
+0x7)`.
 
 **What the driver does** (`eth::set_fec`, `layout::pplm`): before the port
 trains, read PPLM; for every speed whose cap offers its standard (10G/40G
@@ -53,7 +60,7 @@ no FEC, 25G/50G/100G RS, PAM4 RS(544)), set that admin, keeping every other
 bit (read-modify-write); write it with local_port; read it back. A refused
 read, write or read-back is `FEC FAILED: … refused` (also `alarm!`, with the
 trace). A speed whose cap does not offer its standard is left as it is
-(auto). PPLM, like PTYS's admin fields (PRM 11.1.2 note), takes effect at
+(auto), and so are both 25G and 50G when either does not offer RS. PPLM, like PTYS's admin fields (PRM 11.1.2 note), takes effect at
 link training: if PAOS says the port was already administratively up and PPLM
 changed, the driver writes PAOS admin down (2) and up (1), each with `ase`.
 After the link wait, PPLM is read again for the line (`layout::fec_now`,

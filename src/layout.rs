@@ -520,9 +520,33 @@ pub mod pplm {
         get(b, f.0, f.1, f.2)
     }
 
-    /// Does the firmware offer the standard for this speed?
-    pub fn offered(reg: &[u8], s: &Speed) -> bool {
+    /// The speed whose admin must hold the same value as this one's: the
+    /// adb's `pplm_reg_ext` says "25g_fec_override_admin and
+    /// 50g_fec_override_admin must be set with the same value".
+    pub fn partner(s: &Speed) -> Option<&'static Speed> {
+        let name = match s.name {
+            "25g" => "50g",
+            "50g" => "25g",
+            _ => return None,
+        };
+        SPEEDS.iter().find(|p| p.name == name)
+    }
+
+    /// Does this speed's own cap offer its standard?
+    pub fn offered_alone(reg: &[u8], s: &Speed) -> bool {
         field(reg, s.cap) & s.want != 0
+    }
+
+    /// Can the standard be set for this speed: its cap offers it, and so
+    /// does its partner's (25G and 50G are set together or not at all,
+    /// finding 8a117b461612), since a write whose 25G and 50G admins differ
+    /// breaks the register's contract and the firmware may refuse all of it.
+    pub fn offered(reg: &[u8], s: &Speed) -> bool {
+        offered_alone(reg, s)
+            && match partner(s) {
+                Some(p) => offered_alone(reg, p) && p.want == s.want,
+                None => true,
+            }
     }
 
     pub fn admin(reg: &[u8], s: &Speed) -> u32 {
@@ -531,8 +555,9 @@ pub mod pplm {
 
     /// Set every offered speed's admin to its standard in a PPLM read
     /// (the rest of it kept, a read-modify-write). The admin of a speed
-    /// that does not offer its standard is left as it is. True if anything
-    /// changed.
+    /// that does not offer its standard is left as it is; so are both of
+    /// 25G and 50G when either does not offer RS (`offered`), so the two
+    /// admins never differ because of this write. True if anything changed.
     pub fn apply(reg: &mut [u8]) -> bool {
         let mut changed = false;
         for s in SPEEDS {
@@ -683,6 +708,9 @@ pub enum FecResult<'a> {
     NoField,
     /// The firmware offers no override of the speed's standard (its cap).
     NotOffered { field: &'static str, fec: &'static str, cap: u32 },
+    /// The speed's cap offers its standard but its partner's does not
+    /// (25G/50G must hold the same admin), so neither was set.
+    Unpaired { field: &'static str, fec: &'static str, cap: u32, partner: &'static str, partner_cap: u32 },
     /// The speed's admin holds another value than its standard.
     Admin { field: &'static str, admin: u32, want: u32 },
     Failed(&'a str),
@@ -690,7 +718,10 @@ pub enum FecResult<'a> {
 
 impl FecResult<'_> {
     pub fn failed(&self) -> bool {
-        matches!(self, FecResult::NotOffered { .. } | FecResult::Admin { .. } | FecResult::Failed(_))
+        matches!(
+            self,
+            FecResult::NotOffered { .. } | FecResult::Unpaired { .. } | FecResult::Admin { .. } | FecResult::Failed(_)
+        )
     }
 }
 
@@ -715,8 +746,11 @@ pub fn fec_now(reg: Option<&[u8]>, cap: u32, oper: u32, up: bool) -> FecResult<'
             get(r, o, hi, lo)
         });
         FecResult::Standard { cap, admin, active }
-    } else if !pplm::offered(r, s) {
+    } else if !pplm::offered_alone(r, s) {
         FecResult::NotOffered { field: s.name, fec: s.fec, cap }
+    } else if let Some(p) = pplm::partner(s).filter(|_| !pplm::offered(r, s)) {
+        let (o, hi, lo) = p.cap;
+        FecResult::Unpaired { field: s.name, fec: s.fec, cap, partner: p.name, partner_cap: get(r, o, hi, lo) }
     } else {
         FecResult::Admin { field: s.name, admin, want: s.want }
     }
@@ -771,6 +805,11 @@ impl core::fmt::Display for Report<'_> {
                     FecResult::NotOffered { field, fec, cap } => write!(
                         f,
                         "FEC FAILED: standard {std} for {md} not set: the firmware offers no {fec} override for {field} (cap {cap:#x}), "
+                    )?,
+                    FecResult::Unpaired { field, fec, cap, partner, partner_cap } => write!(
+                        f,
+                        "FEC FAILED: standard {std} for {md} not set: {field} and {partner} admin must match, \
+                         and the firmware offers no {fec} override for {partner} (cap {partner_cap:#x}; {field} cap {cap:#x}), "
                     )?,
                     FecResult::Admin { field, admin, want } => write!(
                         f,

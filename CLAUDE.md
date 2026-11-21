@@ -151,4 +151,8 @@ stormbootx boot test does not touch the shelf).
       fixed by #19 (5a56137): the ExitBootServices event comes before the child, so nothing is rolled back after it is
       published; a kept child keeps its NIC. Checked by sc-build of main (host test `test/publish.rs`).
 
+- [ ] **#21 (P1, review 8a117b461612):** PPLM 25G/50G admins as a pair (adb: same value): both RS when both caps offer
+      it, else neither; `FecResult::Unpaired` on the line. `src/layout.rs` (`pplm::partner`/`offered`), `test/layout.rs`
+      cap-skew cases. sc-build, then close; re-pin in stormbootx.
+
 Open: jumbo frames (#7, stormbootx#165), ExitBootServices quiesce bounds (#15, stormbootx#219), more device IDs (#9).

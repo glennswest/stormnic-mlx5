@@ -247,6 +247,33 @@ fn pplm_sets_each_offered_speed_to_its_standard() {
 }
 
 #[test]
+fn pplm_sets_25g_and_50g_together_or_not_at_all() {
+    // Finding 8a117b461612: the adb says the 25G and 50G admins must hold
+    // the same value. A cap skew (one offers RS, the other not) must not
+    // give a write with 25G RS and 50G auto: both are left as they were.
+    let (s25, s50) = (pplm::for_speed("25g").unwrap(), pplm::for_speed("50g").unwrap());
+    assert_eq!(pplm::partner(s25).unwrap().name, "50g");
+    assert_eq!(pplm::partner(s50).unwrap().name, "25g");
+    assert!(pplm::partner(pplm::for_speed("100g").unwrap()).is_none());
+    for (cap25, cap50) in [(0x7, 0x3), (0x3, 0x7), (0x7, 0x0), (0x0, 0x7)] {
+        let mut r = pplm_read();
+        put(&mut r, 0x10, 7, 4, cap25);
+        put(&mut r, 0x10, 11, 8, cap50);
+        put(&mut r, 0x14, 11, 8, 0x1); // 50G admin held something else before
+        assert!(!pplm::offered(&r, s25) && !pplm::offered(&r, s50), "{cap25:#x}/{cap50:#x}");
+        assert!(pplm::apply(&mut r), "10G/40G still set");
+        assert_eq!(get(&r, 0x14, 3, 0), 0x1, "10G/40G: no FEC, as before");
+        assert_eq!(get(&r, 0x14, 7, 4), 0, "25G left as it was ({cap25:#x}/{cap50:#x})");
+        assert_eq!(get(&r, 0x14, 11, 8), 0x1, "50G left as it was ({cap25:#x}/{cap50:#x})");
+    }
+    // Both offer RS: both set, equal.
+    let mut r = pplm_read();
+    assert!(pplm::apply(&mut r));
+    assert_eq!(get(&r, 0x14, 7, 4), get(&r, 0x14, 11, 8));
+    assert!(pplm::offered(&r, s25) && pplm::offered(&r, s50));
+}
+
+#[test]
 fn pplm_speed_fields() {
     assert_eq!(pplm::ID, 0x5023);
     assert_eq!(pddr::ID, 0x5031);
@@ -457,13 +484,15 @@ fn ptys_paos_pplm_pmlp() {
 }
 
 /// A PPLM read: 10G/40G cap 0x1 admin `a40`, 25G cap `cap25` admin `a25`,
-/// fec_mode_active `active`.
+/// 50G the same as 25G (its admin must match), fec_mode_active `active`.
 fn pplm_fec(a40: u32, cap25: u32, a25: u32, active: u32) -> Vec<u8> {
     let mut r = vec![0u8; pplm::LEN];
     put(&mut r, 0x10, 3, 0, 0x1);
     put(&mut r, 0x14, 3, 0, a40);
     put(&mut r, 0x10, 7, 4, cap25);
     put(&mut r, 0x14, 7, 4, a25);
+    put(&mut r, 0x10, 11, 8, cap25);
+    put(&mut r, 0x14, 11, 8, a25);
     put(&mut r, 0x0c, 23, 0, active);
     r
 }
@@ -485,6 +514,14 @@ fn fec_is_judged_at_the_speed_the_port_runs() {
     // The 25G field offers no RS.
     let r = pplm_fec(0x1, 0x1, 0x0, 0x0);
     assert_eq!(fec_now(Some(&r), cap, oper, true), FecResult::NotOffered { field: "25g", fec: "rs", cap: 0x1 });
+    // 25G offers RS, 50G does not (finding 8a117b461612): not set, and the
+    // line names the 50G cap that kept it.
+    let mut r = pplm_fec(0x1, 0x7, 0x0, 0x0);
+    put(&mut r, 0x10, 11, 8, 0x3);
+    assert_eq!(
+        fec_now(Some(&r), cap, oper, true),
+        FecResult::Unpaired { field: "25g", fec: "rs", cap: 0x7, partner: "50g", partner_cap: 0x3 }
+    );
     // A refused read, and a speed with no field (1G).
     assert_eq!(fec_now(None, cap, oper, true), FecResult::Failed("PPLM read refused"));
     assert_eq!(fec_now(None, 1 << 1, 1 << 1, true), FecResult::NoField);
@@ -500,6 +537,12 @@ fn fec_failures_on_the_line() {
     assert!(a.contains("25GBASE-SR 25g, FEC FAILED: standard rs for 25GBASE-SR not set: 25g admin reads back 0x0, not 0x4, link up"), "{a}");
     let n = line(FecResult::NotOffered { field: "25g", fec: "rs", cap: 0x1 });
     assert!(n.contains("not set: the firmware offers no rs override for 25g (cap 0x1), link up"), "{n}");
+    let u = line(FecResult::Unpaired { field: "25g", fec: "rs", cap: 0x7, partner: "50g", partner_cap: 0x3 });
+    assert!(
+        u.contains("not set: 25g and 50g admin must match, and the firmware offers no rs override for 50g (cap 0x3; 25g cap 0x7), link up"),
+        "{u}"
+    );
+    assert!(FecResult::Unpaired { field: "25g", fec: "rs", cap: 7, partner: "50g", partner_cap: 3 }.failed());
     assert!(FecResult::Admin { field: "25g", admin: 0, want: 4 }.failed());
     assert!(!FecResult::NoField.failed());
 }
