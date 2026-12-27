@@ -157,7 +157,8 @@ stormbootx boot test does not touch the shelf).
 
 - [ ] **#15 (P1):** ExitBootServices bounded (`src/quiesce.rs`, `src/wait.rs`, `test/quiesce.rs`; docs/spec/cmd.md
       4.3): 1 s a command by the TSC, no DISABLE_HCA after an acknowledged panic TEARDOWN_HCA, `nic_interface`
-      disabled, Bus Master off by config write. Code written; next: sc-build, stormbootx pin, then one Dell boot whose
+      disabled, Bus Master off by config write. Done in 4c770f9 (sc-build passed: check.sh, repro-check identical,
+      7376b398…); pin asked on stormbootx#292. Then `wait-hardware` for one C2NR0Q2 boot, both ports up after it, whose
       kernel log gives the call's milliseconds (stormkernel#1167: 2 to 2.4 min before).
 
 Open: jumbo frames (#7, stormbootx#165), more device IDs (#9).
