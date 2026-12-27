@@ -117,9 +117,12 @@ is meant to be byte-reproducible like stormnic-mlx4's (`scripts/rustc-remap.sh`,
   per child): config space, BAR 0 reads/writes (32- and 64-bit), DMA common
   buffers below 4 GiB, attributes. While started it keeps memory space, bus
   master and dual-address-cycle on; `Stop` puts the original attributes back.
-- **ExitBootServices:** TEARDOWN_HCA (panic close, which stops bus mastering)
-  and DISABLE_HCA, then bus master off. Nothing is freed or printed. The
-  command wait is not yet bounded for this path (up to 60 s per command; #15).
+- **ExitBootServices:** TEARDOWN_HCA (panic close, which stops bus mastering),
+  then the interface set to `disabled`, then Bus Master off in the PCI Command
+  register. DISABLE_HCA is sent only if the firmware refused the teardown.
+  Each command waits at most 1 s, by the CPU's time-stamp counter, and nothing
+  more is sent after one that was not answered (#15, docs/spec/cmd.md 4.3).
+  Nothing is freed or printed.
 - **A platform driver wins:** a NIC with an SNP already, or whose PCI I/O is
   held `BY_DRIVER`, is left alone.
 - **Configuration:** one switch, console output only: the EFI variable

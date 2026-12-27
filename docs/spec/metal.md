@@ -40,8 +40,9 @@ the lease (every frame in and out goes through the rings).
 | 16 | The command lengths the driver sends (ENABLE/DISABLE_HCA 16 bytes) are accepted. |
 
 Open (values in the trace only): 1, 2, 4, 5, 7 (how long `initializing`
-stayed set is traced), 17. A command's real completion time under
-ExitBootServices is #15.
+stayed set is traced), 17, 18. How long ExitBootServices takes with the bounds
+of #15 is not measured yet: the kernel logs the milliseconds of that call
+(stormkernel#1167).
 
 ### datapath.md §10
 
@@ -55,7 +56,7 @@ ExitBootServices is #15.
 | 8 | The order WQE → doorbell record → doorbell with the driver's fences carries every frame of a DHCP exchange and an NVMe/TCP attach. |
 | 9, 10 | `page_offset` 0 and 4 KiB PAS pages are accepted. |
 | 13 | Send completions are matched to WQEs as assumed (sends are reclaimed; the SQ never fills). |
-| 18 | ExitBootServices' quiesce returns on forge1 (the kernel ran after the 02:24Z boot); its bounds are #15. |
+| 18 | ExitBootServices' quiesce returns on forge1 (the kernel ran after the 02:24Z boot); with the driver of that run, before the bounds of #15 (cmd.md 4.3). |
 | 20 | `c_eqn` naming the one EQ is accepted for both CQs. |
 
 Open: 2, 6, 11, 12, 14, 15, 16, 17, 19 (values or cases these boots do

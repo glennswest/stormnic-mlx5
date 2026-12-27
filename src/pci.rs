@@ -140,6 +140,14 @@ impl PciIo {
     }
 
 
+    /// Bus Master off in the PCI Command register (config offset 4, bit 2).
+    /// Config space directly, for ExitBootServices. The high half is
+    /// Status, whose bits clear when written 1, so it is written 0.
+    pub fn bus_master_off(&mut self) -> uefi::Result {
+        let command = self.read_config32(4)? & 0xffff;
+        self.write_config32(4, command & !(1 << 2))
+    }
+
     /// Vendor and device ID (config offset 0).
     pub fn ids(&mut self) -> uefi::Result<(u16, u16)> {
         let v = self.read_config32(0)?;

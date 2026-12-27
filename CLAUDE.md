@@ -128,7 +128,6 @@ stormbootx boot test does not touch the shelf).
 - [x] HW-CHECKs a working bring-up settles in `docs/spec/metal.md`, `TESTED` = 15b3:1015, README table (e3b442b,
       sc-build passed). Values only a verbose trace shows wait on #13's verbose forge1 boot.
 - [x] Said on stormbootx#73 (2026-11-15) that it passes, for the default `STORMNIC_DRIVERS`; #1 closed.
-      Open after #1: #15 (ExitBootServices quiesce bounds, stormbootx#219).
 
 - [ ] **#18 (P1, review finding 21b5b4e705e4):** keep MANAGE_PAGES pages on a timeout / failed doorbell
       (`Error::refused`, `src/cmderr.rs`, host test `test/cmderr.rs`); sc-build, then close.
@@ -156,4 +155,9 @@ stormbootx boot test does not touch the shelf).
       cap-skew cases. Done in 343c359 (sc-build passed: check.sh 27+3+3+6+3 host tests; repro-check identical, c84ea2f0…).
       Pin asked on stormbootx#250. HW-CHECK: the ConnectX-4 Lx 50G cap offers RS like 25G (else the line says Unpaired).
 
-Open: jumbo frames (#7, stormbootx#165), ExitBootServices quiesce bounds (#15, stormbootx#219), more device IDs (#9).
+- [ ] **#15 (P1):** ExitBootServices bounded (`src/quiesce.rs`, `src/wait.rs`, `test/quiesce.rs`; docs/spec/cmd.md
+      4.3): 1 s a command by the TSC, no DISABLE_HCA after an acknowledged panic TEARDOWN_HCA, `nic_interface`
+      disabled, Bus Master off by config write. Code written; next: sc-build, stormbootx pin, then one Dell boot whose
+      kernel log gives the call's milliseconds (stormkernel#1167: 2 to 2.4 min before).
+
+Open: jumbo frames (#7, stormbootx#165), more device IDs (#9).

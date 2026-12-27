@@ -428,6 +428,31 @@ unknown, so the pages are counted as lent and freed only if step 4 gets them
 back; otherwise they stay allocated with the rest (`hca.rs` `give_pages`,
 `cmderr.rs` `Error::refused`; #18).
 
+### 4.3 ExitBootServices (PRM 8.3, 12.3.7, Table 8; `src/quiesce.rs`, #15)
+
+The kernel waits while this runs, on every function in turn, so each step has
+a bound. Nothing is freed, logged or allocated.
+
+1. TEARDOWN_HCA with profile 1 (Panic_close: the HCA stops bus mastering),
+   for at most 1 s.
+2. By its outcome:
+   - *acknowledged*: "HCA will not attempt to access PCI on behalf of that
+     ICM" (8.3), so the function is stopped. **DISABLE_HCA is not sent**: 8.3
+     lists it for the graceful order, after the pages are reclaimed, and
+     nothing says it is answered after a panic close. If
+     `nic_interface_supported` bit 1 is set, `nic_interface` is written 1
+     (disabled) and read back for at most 100 ms (HW-CHECK 18). The next
+     driver writes it 0 with its own queue address (8.2).
+   - *refused* (a delivery or command status): the firmware still answers, so
+     DISABLE_HCA, for at most 1 s.
+   - *not answered*, or the doorbell write failed: nothing more is sent.
+3. Bus Master off in the PCI Command register (8.1.2), by a config write.
+
+The waits count the CPU's time-stamp counter, measured against Stall at
+`Start`: the firmware stops its timer before it signals this event. The worst
+case for a function is 1 s with no answer and 2 s when the teardown is refused.
+Everywhere else a command may take 60 s.
+
 ---
 
 ## 5. ISSI (PRM 7.1, 12.3.10, 12.3.11)
@@ -993,3 +1018,6 @@ status 0x7/0x8); whether a longer-than-needed length is accepted — **HW-CHECK*
     PMTU unit.
 16. Command lengths: whether exact lengths are required (ENABLE/DISABLE_HCA 12 vs 16 bytes).
 17. stat_rate_support at cap 0x3C 31:16.
+18. Whether `nic_interface` (WO in Table 8) reads back `disabled` after it is
+    written. Nothing depends on it: a card where it does not costs 100 ms per
+    function at ExitBootServices (§4.3).

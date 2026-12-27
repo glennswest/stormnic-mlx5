@@ -15,6 +15,7 @@ use uefi::boot;
 use crate::dma::{DmaBuf, Mem};
 use crate::layout::{self, mbox, sig};
 use crate::pci::PciIo;
+use crate::wait::{self, Clock};
 
 /// The HCA BAR: the only BAR (PRM 8.1.2), init segment at offset 0.
 pub const BAR: u8 = 0;
@@ -25,8 +26,13 @@ pub mod init {
     pub const CMDIF_REV: u64 = 0x04;
     pub const CMDQ_HI: u64 = 0x10;
     pub const CMDQ_LO: u64 = 0x14;
+    /// CMDQ_LO 9:8, nic_interface: 1 is `disabled` (0 is full_driver).
+    pub const INTERFACE_MASK: u32 = 0x3 << 8;
+    pub const INTERFACE_DISABLED: u32 = 0x1 << 8;
     pub const DOORBELL: u64 = 0x18;
     pub const INITIALIZING: u64 = 0x1fc;
+    /// INITIALIZING 26:24, nic_interface_supported: bit 1 is `disabled`.
+    pub const CAN_DISABLE: u32 = 1 << 25;
     pub const HEALTH: u64 = 0x1010;
 }
 
@@ -54,6 +60,69 @@ pub struct Cmdq {
     /// Set once a command has timed out: the entry may still be the
     /// device's, so nothing more is posted.
     stuck: bool,
+}
+
+/// Time by boot services' Stall, 100 us a pause.
+struct Stall {
+    us: u64,
+}
+
+impl Clock for Stall {
+    fn pause(&mut self) {
+        boot::stall(Duration::from_micros(100));
+        self.us += 100;
+    }
+    fn elapsed_us(&mut self) -> u64 {
+        self.us
+    }
+}
+
+/// The time-stamp counter's rate, measured against Stall at `Start`: under
+/// ExitBootServices the firmware has stopped its timer, so a wait there
+/// counts by the CPU alone (#15).
+#[derive(Clone, Copy)]
+pub struct Tsc {
+    per_us: u64,
+}
+
+fn rdtsc() -> u64 {
+    // SAFETY: every x86-64 CPU has RDTSC, and firmware runs in ring 0.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+impl Tsc {
+    pub fn measure() -> Tsc {
+        const US: u64 = 2_000;
+        let from = rdtsc();
+        boot::stall(Duration::from_micros(US));
+        Tsc { per_us: rdtsc().wrapping_sub(from) / US }
+    }
+
+    pub fn per_us(self) -> u64 {
+        self.per_us
+    }
+
+    /// Poll `done` for up to `limit_us`; by Stall if the counter did not run.
+    pub fn until(self, limit_us: u64, done: impl FnMut() -> bool) -> bool {
+        if self.per_us == 0 {
+            return wait::until(&mut Stall { us: 0 }, limit_us, done);
+        }
+        wait::until(&mut Counter { from: rdtsc(), per_us: self.per_us }, limit_us, done)
+    }
+}
+
+struct Counter {
+    from: u64,
+    per_us: u64,
+}
+
+impl Clock for Counter {
+    fn pause(&mut self) {
+        core::hint::spin_loop();
+    }
+    fn elapsed_us(&mut self) -> u64 {
+        rdtsc().wrapping_sub(self.from) / self.per_us
+    }
 }
 
 /// A big-endian dword of the init segment (PciIo reads little-endian).
@@ -129,6 +198,24 @@ impl Cmdq {
     /// length is the output length asked for. Errors carry the delivery or
     /// command status; a non-zero command status is an error.
     pub fn exec(&mut self, pci: &mut PciIo, input: &[u8], out: &mut [u8]) -> Result<(), Error> {
+        self.run(pci, input, out, |done| wait::until(&mut Stall { us: 0 }, u64::from(TIMEOUT_MS) * 1000, done))
+    }
+
+    /// `exec` for ExitBootServices: waits at most `limit_us`, by the CPU's
+    /// counter.
+    pub fn exec_within(&mut self, pci: &mut PciIo, tsc: Tsc, limit_us: u64, input: &[u8], out: &mut [u8]) -> Result<(), Error> {
+        self.run(pci, input, out, |done| tsc.until(limit_us, done))
+    }
+
+    /// Post a command and take its answer; `wait` polls what it is given
+    /// until that is true, or gives up with false.
+    fn run(
+        &mut self,
+        pci: &mut PciIo,
+        input: &[u8],
+        out: &mut [u8],
+        wait: impl FnOnce(&mut dyn FnMut() -> bool) -> bool,
+    ) -> Result<(), Error> {
         if self.stuck {
             return Err(Error::Timeout);
         }
@@ -168,14 +255,9 @@ impl Cmdq {
         // Doorbell vector bit 0: entry 0 (Table 8, offset 18h).
         write_be(pci, init::DOORBELL, 1)?;
 
-        let mut waited = 0;
-        while e.u8(layout::entry::STATUS_OWN) & 1 != 0 {
-            if waited >= TIMEOUT_MS * 10 {
-                self.stuck = true;
-                return Err(Error::Timeout);
-            }
-            boot::stall(Duration::from_micros(100));
-            waited += 1;
+        if !wait(&mut || e.u8(layout::entry::STATUS_OWN) & 1 == 0) {
+            self.stuck = true;
+            return Err(Error::Timeout);
         }
         fence(Ordering::SeqCst);
         let delivery = e.u8(layout::entry::STATUS_OWN) >> 1;

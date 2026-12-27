@@ -16,6 +16,7 @@ use crate::cmd::{self, init, Cmdq, Error};
 use crate::dma::{DmaBuf, PAGE};
 use crate::layout::{self, get, header, op, put, put64};
 use crate::pci::{self, PciIo};
+use crate::quiesce;
 
 /// Pages given to the firmware per MANAGE_PAGES and per allocation: 1 MiB,
 /// four mailbox blocks of PAS entries (docs/spec/cmd.md 6.6).
@@ -88,6 +89,8 @@ pub struct Hca {
     pub lkey: u32,
     /// PciIo attributes to put back when the driver lets go.
     attrs: u64,
+    /// For `quiesce`'s waits.
+    tsc: cmd::Tsc,
     enabled: bool,
     initialized: bool,
 }
@@ -356,9 +359,11 @@ pub fn open(pci: &mut PciIo) -> Result<Hca, Failed> {
         td: 0,
         lkey: 0,
         attrs,
+        tsc: cmd::Tsc::measure(),
         enabled: false,
         initialized: false,
     };
+    trace!("  time-stamp counter: {} per us", h.tsc.per_us());
     match bring_up(&mut h, pci) {
         Ok(()) => Ok(h),
         Err(Failed) => {
@@ -491,25 +496,60 @@ pub fn close(mut h: Hca, pci: &mut PciIo) {
     }
 }
 
-/// ExitBootServices: stop all DMA without freeing anything or logging
-/// (PRM 6.12: TEARDOWN_HCA panic close stops bus mastering), then
-/// DISABLE_HCA and bus master off.
+/// ExitBootServices: stop all DMA without freeing anything or logging, in
+/// a bounded time (`quiesce.rs` has the order).
 pub fn quiesce(h: &mut Hca, pci: &mut PciIo) {
-    let mut i = [0u8; 16];
-    let mut o = [0u8; 16];
-    if h.initialized {
-        header(&mut i, op::TEARDOWN_HCA, 0);
-        put(&mut i, 0x08, 15, 0, 1);
-        let _ = h.cmdq.exec(pci, &i, &mut o);
-        h.initialized = false;
+    let (initialized, enabled) = (h.initialized, h.enabled);
+    quiesce::run(&mut Quiesce { h, pci }, initialized, enabled);
+    h.initialized = false;
+    h.enabled = false;
+}
+
+struct Quiesce<'a> {
+    h: &'a mut Hca,
+    pci: &'a mut PciIo,
+}
+
+impl Quiesce<'_> {
+    fn command(&mut self, opcode: u16, profile: u32) -> Result<(), Error> {
+        // On the stack: no memory services here.
+        let (mut i, mut o) = ([0u8; 16], [0u8; 16]);
+        header(&mut i, opcode, 0);
+        put(&mut i, 0x08, 15, 0, profile);
+        self.h.cmdq.exec_within(self.pci, self.h.tsc, quiesce::COMMAND_US, &i, &mut o)
     }
-    if h.enabled {
-        i = [0u8; 16];
-        header(&mut i, op::DISABLE_HCA, 0);
-        let _ = h.cmdq.exec(pci, &i, &mut o);
-        h.enabled = false;
+}
+
+impl quiesce::Device for Quiesce<'_> {
+    fn panic_close(&mut self) -> Result<(), Error> {
+        self.command(op::TEARDOWN_HCA, 1)
     }
-    let _ = pci.set_attributes(h.attrs & !pci::ATTR_BUS_MASTER);
+
+    fn disable(&mut self) -> Result<(), Error> {
+        self.command(op::DISABLE_HCA, 0)
+    }
+
+    fn interface_off(&mut self) {
+        // PRM Table 8: only when nic_interface_supported lists `disabled`.
+        // The queue address stays; the next driver writes its own, with
+        // nic_interface 0 (PRM 8.2).
+        match cmd::read_be(self.pci, init::INITIALIZING) {
+            Ok(v) if v & init::CAN_DISABLE != 0 => {}
+            _ => return,
+        }
+        let lo = self.h.cmdq.queue_addr() as u32 & 0xffff_f000;
+        if cmd::write_be(self.pci, init::CMDQ_LO, lo | init::INTERFACE_DISABLED).is_err() {
+            return;
+        }
+        let pci = &mut *self.pci;
+        self.h.tsc.until(quiesce::INTERFACE_US, || {
+            cmd::read_be(pci, init::CMDQ_LO).is_ok_and(|v| v & init::INTERFACE_MASK == init::INTERFACE_DISABLED)
+        });
+    }
+
+    fn bus_master_off(&mut self) {
+        let _ = self.pci.bus_master_off();
+    }
 }
 
 /// The firmware asked for pages (or to give some back) through the EQ.

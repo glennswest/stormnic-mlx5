@@ -36,9 +36,11 @@ mod hca;
 mod layout;
 mod pci;
 mod publish;
+mod quiesce;
 mod snp;
 mod trace;
 mod unwind;
+mod wait;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -387,8 +389,8 @@ unsafe extern "efiapi" fn stop(
     Status::SUCCESS
 }
 
-/// ExitBootServices: stop the device's DMA (PRM 8.3, TEARDOWN_HCA panic
-/// close). No memory services, no console output.
+/// ExitBootServices: stop the device's DMA in a bounded time (`quiesce.rs`).
+/// No memory services, no console output, no timer services.
 unsafe extern "efiapi" fn exit_boot_services(_event: Event, ctx: *mut c_void) {
     // SAFETY: the context is a started NIC, whose event `stop` closes first.
     let n = unsafe { &mut *ctx.cast::<Nic>() };
