@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### 2026-12-26 (#18)
+- **docs:** Work plan: #18 closed (fix in since 2026-11-20, sc-build of 4c770f9 passed); #7, #9, #16 and #17 deferred by the owner.
+
 ### 2026-12-26 (#15)
 - **fix:** ExitBootServices stops each function in a bounded time (`src/quiesce.rs`, `src/wait.rs`, host test `test/quiesce.rs`). Each command waits at most 1 s instead of 60 s, counted by the CPU's time-stamp counter (measured against Stall at `Start`), since the firmware has stopped its timer by then. DISABLE_HCA is no longer sent after an acknowledged panic TEARDOWN_HCA: `nic_interface` is set to `disabled` and read back for at most 100 ms. It is still sent after a refused teardown, and nothing is sent after a command that was not answered. Bus Master goes off by a PCI Command register write, not `PciIo.Attributes`. Likely cause of the two silent minutes in the Dell's ExitBootServices (stormkernel#1167), not measured yet. sc-build of 4c770f9 passed (check.sh, repro-check identical). Pin asked on stormbootx#292.
 

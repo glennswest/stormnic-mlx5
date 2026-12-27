@@ -129,8 +129,8 @@ stormbootx boot test does not touch the shelf).
       sc-build passed). Values only a verbose trace shows wait on #13's verbose forge1 boot.
 - [x] Said on stormbootx#73 (2026-11-15) that it passes, for the default `STORMNIC_DRIVERS`; #1 closed.
 
-- [ ] **#18 (P1, review finding 21b5b4e705e4):** keep MANAGE_PAGES pages on a timeout / failed doorbell
-      (`Error::refused`, `src/cmderr.rs`, host test `test/cmderr.rs`); sc-build, then close.
+- [x] **#18 (P1, review finding 21b5b4e705e4):** keep MANAGE_PAGES pages on a timeout / failed doorbell
+      (`Error::refused`, `src/cmderr.rs`, host test `test/cmderr.rs`). sc-build of 4c770f9 passed; closed 2026-12-26.
 
 - [x] **#19 (P1, review):** child install/uninstall all or nothing (aa46b24c4f4f, 5d95b0b4f0e3): path + SNP by
       Install/UninstallMultipleProtocolInterfaces, a failed BY_CHILD open fails the install, a child the firmware
@@ -161,4 +161,5 @@ stormbootx boot test does not touch the shelf).
       7376b398…); pin asked on stormbootx#292. Then `wait-hardware` for one C2NR0Q2 boot, both ports up after it, whose
       kernel log gives the call's milliseconds (stormkernel#1167: 2 to 2.4 min before).
 
-Open: jumbo frames (#7, stormbootx#165), more device IDs (#9).
+Open: #15 (above). Deferred (owner, 2026-12-26; none is a stability risk): jumbo frames (#7, stormbootx#165), link
+diagnosis seen on metal (#16), stale work-plan boxes (#17), more device IDs (#9).
