@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### 2026-12-29 (#15)
+- **docs:** Work plan: 4c770f9 ships in stormbootx v0.53.1 (stormbootx#292). #15 stays open for one C2NR0Q2 boot with it, which has not happened yet.
+
 ### 2026-12-26 (#18)
 - **docs:** Work plan: #18 closed (fix in since 2026-11-20, sc-build of 4c770f9 passed); #7, #9, #16 and #17 deferred by the owner.
 

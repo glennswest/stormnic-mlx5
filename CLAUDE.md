@@ -158,8 +158,10 @@ stormbootx boot test does not touch the shelf).
 - [ ] **#15 (P1):** ExitBootServices bounded (`src/quiesce.rs`, `src/wait.rs`, `test/quiesce.rs`; docs/spec/cmd.md
       4.3): 1 s a command by the TSC, no DISABLE_HCA after an acknowledged panic TEARDOWN_HCA, `nic_interface`
       disabled, Bus Master off by config write. Done in 4c770f9 (sc-build passed: check.sh, repro-check identical,
-      7376b398…); pin asked on stormbootx#292. Then `wait-hardware` for one C2NR0Q2 boot, both ports up after it, whose
-      kernel log gives the call's milliseconds (stormkernel#1167: 2 to 2.4 min before).
+      7376b398…); pinned and shipped in stormbootx v0.53.1 (stormbootx#292, `golden-stormbootx-rustnic-682c13b2c363b06e`,
+      2026-12-29). No code left. Open for one C2NR0Q2 boot of it (`wait-hardware` asked): both ports up after it, and
+      the kernel log's milliseconds for the call (stormkernel#1167: 2 to 2.4 min before). The promotion to the Dell's
+      stick waits on the owner's override (stormbootx#289).
 
 Open: #15 (above). Deferred (owner, 2026-12-26; none is a stability risk): jumbo frames (#7, stormbootx#165), link
 diagnosis seen on metal (#16), stale work-plan boxes (#17), more device IDs (#9).
