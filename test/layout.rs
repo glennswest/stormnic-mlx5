@@ -140,7 +140,7 @@ fn modes(cap: u32, oper: u32) -> Modes {
 }
 
 fn speed_of(oper: u32) -> &'static str {
-    media(&modes(0, oper), true).filter(|m| m.running).map_or("", |m| m.speed)
+    media(&modes(0, oper), true, None).filter(|m| m.running).map_or("", |m| m.speed)
 }
 
 #[test]
@@ -156,7 +156,8 @@ fn speeds() {
 
 #[test]
 fn every_prm_table_108_bit_is_named_once() {
-    let bits = [0, 1, 2, 3, 4, 6, 7, 12, 13, 14, 15, 16, 18, 20, 21, 22, 27, 28, 29, 30, 31];
+    // 9, 10 and 23 to 26 are the adb's (#28).
+    let bits = [0, 1, 2, 3, 4, 6, 7, 9, 10, 12, 13, 14, 15, 16, 18, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
     for b in bits {
         assert_eq!(PROTOS.iter().filter(|p| p.bit == b).count(), 1, "bit {b}");
     }
@@ -167,14 +168,16 @@ fn every_prm_table_108_bit_is_named_once() {
 
 #[test]
 fn standard_fec_per_media_and_speed() {
-    // Owner, 2026-11-14: 25G RS; 10G/40G none; 50G/100G (NRZ) RS.
+    // Owner, 2026-11-14: 25G RS; 10G/40G none; 50G/100G (NRZ) RS, but
+    // 100GBASE-LR4/ER4 none (802.3ba, #28).
     for p in PROTOS {
         let want = match p.mbps {
+            _ if p.bit == 23 => Fec::None,
             25_000 | 50_000 | 100_000 => Fec::Rs,
             _ => Fec::None,
         };
         assert_eq!(p.fec, want, "{}", p.media);
-        assert!(p.media.starts_with(&p.speed[..p.speed.len() - 1]) || p.mbps == 1_000, "{}", p.media);
+        assert!(p.media.starts_with(&p.speed[..p.speed.len() - 1]) || p.mbps == 1_000 || p.media == "SGMII-100M", "{}", p.media);
     }
     assert_eq!(Fec::Rs.name(), "rs");
     assert_eq!(Fec::None.name(), "none");
@@ -184,18 +187,18 @@ fn standard_fec_per_media_and_speed() {
 fn media_from_oper_when_up_else_capability() {
     // ConnectX-4 Lx: capability 1G..25G; running 25GBASE-SR.
     let cap = 1 << 29 | 1 << 28 | 1 << 27 | 1 << 13 | 1 << 12 | 1 << 4 | 1 << 1;
-    let m = media(&modes(cap, 1 << 29), true).unwrap();
+    let m = media(&modes(cap, 1 << 29), true, None).unwrap();
     assert!(m.running);
     assert_eq!((m.to_string().as_str(), m.speed, m.fec), ("25GBASE-SR", "25g", Fec::Rs));
-    let m = media(&modes(cap, 0), false).unwrap();
+    let m = media(&modes(cap, 0), false, None).unwrap();
     assert!(!m.running);
     assert_eq!(m.to_string(), "25GBASE-SR/KR/CR");
     // Up at 10G: the link's media and none.
-    let m = media(&modes(cap, 1 << 12), true).unwrap();
+    let m = media(&modes(cap, 1 << 12), true, None).unwrap();
     assert_eq!((m.to_string().as_str(), m.fec), ("10GBASE-CR", Fec::None));
     // Up but PTYS oper empty: fall back to the capability.
-    assert!(!media(&modes(cap, 0), true).unwrap().running);
-    assert!(media(&modes(0, 0), false).is_none());
+    assert!(!media(&modes(cap, 0), true, None).unwrap().running);
+    assert!(media(&modes(0, 0), false, None).is_none());
 }
 
 fn module() -> pddr::Module {
@@ -238,7 +241,7 @@ fn pplm_read() -> Vec<u8> {
 #[test]
 fn pplm_sets_each_offered_speed_to_its_standard() {
     let mut r = pplm_read();
-    assert!(pplm::apply(&mut r));
+    assert!(pplm::apply(&mut r, false));
     assert_eq!(get(&r, 0x14, 3, 0), 0x1, "10G/40G: no FEC");
     assert_eq!(get(&r, 0x14, 7, 4), 0x4, "25G: RS");
     assert_eq!(get(&r, 0x14, 11, 8), 0x4, "50G: RS, as 25G must be");
@@ -247,7 +250,7 @@ fn pplm_sets_each_offered_speed_to_its_standard() {
     assert_eq!(get(&r, 0x14, 19, 16), 0x2, "56G left as it was");
     assert_eq!(get(&r, 0x24, 15, 0), 0, "PAM4: not offered, left auto");
     // A second pass changes nothing.
-    assert!(!pplm::apply(&mut r));
+    assert!(!pplm::apply(&mut r, false));
     let s25 = pplm::for_speed("25g").unwrap();
     assert!(pplm::offered(&r, s25));
     assert_eq!(pplm::admin(&r, s25), s25.want);
@@ -270,14 +273,14 @@ fn pplm_sets_25g_and_50g_together_or_not_at_all() {
         put(&mut r, 0x10, 11, 8, cap50);
         put(&mut r, 0x14, 11, 8, 0x1); // 50G admin held something else before
         assert!(!pplm::offered(&r, s25) && !pplm::offered(&r, s50), "{cap25:#x}/{cap50:#x}");
-        assert!(pplm::apply(&mut r), "10G/40G still set");
+        assert!(pplm::apply(&mut r, false), "10G/40G still set");
         assert_eq!(get(&r, 0x14, 3, 0), 0x1, "10G/40G: no FEC, as before");
         assert_eq!(get(&r, 0x14, 7, 4), 0, "25G left as it was ({cap25:#x}/{cap50:#x})");
         assert_eq!(get(&r, 0x14, 11, 8), 0x1, "50G left as it was ({cap25:#x}/{cap50:#x})");
     }
     // Both offer RS: both set, equal.
     let mut r = pplm_read();
-    assert!(pplm::apply(&mut r));
+    assert!(pplm::apply(&mut r, false));
     assert_eq!(get(&r, 0x14, 7, 4), get(&r, 0x14, 11, 8));
     assert!(pplm::offered(&r, s25) && pplm::offered(&r, s50));
 }
@@ -293,7 +296,7 @@ fn pplm_speed_fields() {
     assert!(pplm::for_speed("1g").is_none());
     // The same standard as layout::PROTOS gives each speed.
     for p in PROTOS {
-        if let Some(s) = pplm::for_speed(p.speed) {
+        if let Some(s) = pplm::for_speed(p.field) {
             assert_eq!(s.fec, p.fec.name(), "{}", p.media);
         }
     }
@@ -513,26 +516,26 @@ fn fec_is_judged_at_the_speed_the_port_runs() {
     let cap = 1 << 15 | 1 << 29; // 40GBASE-SR4, 25GBASE-SR
     let oper = 1 << 29;
     let r = pplm_fec(0x1, 0x7, 0x0, 0x0);
-    assert_eq!(fec_now(Some(&r), &modes(cap, oper), true), FecResult::Admin { field: "25g", admin: 0, want: 0x4 });
+    assert_eq!(fec_now(Some(&r), &modes(cap, oper), true, None), FecResult::Admin { field: "25g", admin: 0, want: 0x4 });
     // With the 25G admin at RS it passes, with what the link runs.
     let r = pplm_fec(0x1, 0x7, 0x4, 0x4);
-    assert_eq!(fec_now(Some(&r), &modes(cap, oper), true), FecResult::Standard { cap: 0x7, admin: 0x4, active: Some(0x4) });
+    assert_eq!(fec_now(Some(&r), &modes(cap, oper), true, None), FecResult::Standard { cap: 0x7, admin: 0x4, active: Some(0x4) });
     // No link: the capability's fastest, 40G, and its field.
-    assert_eq!(fec_now(Some(&r), &modes(cap, 0), false), FecResult::Standard { cap: 0x1, admin: 0x1, active: None });
+    assert_eq!(fec_now(Some(&r), &modes(cap, 0), false, None), FecResult::Standard { cap: 0x1, admin: 0x1, active: None });
     // The 25G field offers no RS.
     let r = pplm_fec(0x1, 0x1, 0x0, 0x0);
-    assert_eq!(fec_now(Some(&r), &modes(cap, oper), true), FecResult::NotOffered { field: "25g", fec: "rs", cap: 0x1 });
+    assert_eq!(fec_now(Some(&r), &modes(cap, oper), true, None), FecResult::NotOffered { field: "25g", fec: "rs", cap: 0x1 });
     // 25G offers RS, 50G does not (finding 8a117b461612): not set, and the
     // line names the 50G cap that kept it.
     let mut r = pplm_fec(0x1, 0x7, 0x0, 0x0);
     put(&mut r, 0x10, 11, 8, 0x3);
     assert_eq!(
-        fec_now(Some(&r), &modes(cap, oper), true),
+        fec_now(Some(&r), &modes(cap, oper), true, None),
         FecResult::Unpaired { field: "25g", fec: "rs", cap: 0x7, partner: "50g", partner_cap: 0x3 }
     );
     // A refused read, and a speed with no field (1G).
-    assert_eq!(fec_now(None, &modes(cap, oper), true), FecResult::Failed("PPLM read refused"));
-    assert_eq!(fec_now(None, &modes(1 << 1, 1 << 1), true), FecResult::NoField);
+    assert_eq!(fec_now(None, &modes(cap, oper), true, None), FecResult::Failed("PPLM read refused"));
+    assert_eq!(fec_now(None, &modes(1 << 1, 1 << 1), true, None), FecResult::NoField);
 }
 
 #[test]
@@ -577,17 +580,17 @@ fn extended_protocols_name_what_table_108_cannot() {
 
     // A 200G link only the extended mask names.
     let m = Modes { cap: 1 << 20, oper: 0, ext_cap: 1 << 12 | 1 << 9, ext_oper: 1 << 12 };
-    let up = media(&m, true).unwrap();
+    let up = media(&m, true, None).unwrap();
     assert!(up.running);
     assert_eq!((up.to_string().as_str(), up.speed, up.field, up.fec), ("200GAUI-4/200GBASE-CR4/KR4", "200g", "200g-pam4x4", Fec::Rs544));
     // No link: the faster capability.
-    let down = media(&m, false).unwrap();
+    let down = media(&m, false, None).unwrap();
     assert!(!down.running && down.speed == "200g");
     // Where Table 108 names the link, or as fast a capability, it does so:
     // a card this driver has run on reads as before.
     let m = Modes { cap: 1 << 29, oper: 1 << 29, ext_cap: 1 << 6, ext_oper: 1 << 6 };
-    assert_eq!(media(&m, true).unwrap().to_string(), "25GBASE-SR");
-    assert_eq!(media(&m, false).unwrap().to_string(), "25GBASE-SR");
+    assert_eq!(media(&m, true, None).unwrap().to_string(), "25GBASE-SR");
+    assert_eq!(media(&m, false, None).unwrap().to_string(), "25GBASE-SR");
 }
 
 #[test]
@@ -596,24 +599,24 @@ fn a_pam4_speed_whose_cap_cannot_list_the_standard_is_judged_by_the_link() {
     let m = Modes { ext_cap: 1 << 12, ext_oper: 1 << 12, ..Modes::default() };
     let mut r = vec![0u8; pplm::LEN];
     put(&mut r, 0x18, 15, 0, 0x200);
-    assert!(!pplm::apply(&mut r), "left to the firmware");
+    assert!(!pplm::apply(&mut r, false), "left to the firmware");
     put(&mut r, 0x0c, 23, 0, 0x80);
     let line = |fec| Report { version: "0", nic: "n", port: 1, mac: [0; 6], modes: m, up: true, module: None, fec }.to_string();
-    let f = fec_now(Some(&r), &m, true);
+    let f = fec_now(Some(&r), &m, true, None);
     assert_eq!(f, FecResult::Auto { field: "200g-pam4x4", active: Some(0x80) });
     assert!(!f.failed());
     let l = line(f);
     assert!(l.contains("200g, fec rs-544 (standard for 200GAUI-4/200GBASE-CR4/KR4, running rs-544), link up"), "{l}");
     // The low-latency FEC is not the standard.
     put(&mut r, 0x0c, 23, 0, 0x200);
-    let l = line(fec_now(Some(&r), &m, true));
+    let l = line(fec_now(Some(&r), &m, true, None));
     assert!(l.contains("FEC FAILED") && l.contains("the link runs rs-ll-50g (fec_mode_active 0x200)"), "{l}");
     // An admin that holds it is reported as such.
     put(&mut r, 0x20, 15, 0, 0x200);
-    assert_eq!(fec_now(Some(&r), &m, true), FecResult::Admin { field: "200g-pam4x4", admin: 0x200, want: 0x80 });
+    assert_eq!(fec_now(Some(&r), &m, true, None), FecResult::Admin { field: "200g-pam4x4", admin: 0x200, want: 0x80 });
     // A cap that can list the standard and does not is a failure still.
     let m = Modes { ext_cap: 1 << 13, ext_oper: 1 << 13, ..Modes::default() };
-    assert!(fec_now(Some(&vec![0u8; pplm::LEN]), &m, true).failed());
+    assert!(fec_now(Some(&vec![0u8; pplm::LEN]), &m, true, None).failed());
     // 100G on one lane runs the interleaved code.
     assert!(pplm::active_is(0x40, "rs-544") && pplm::active_is(0x10, "rs-544"));
     assert!(!pplm::active_is(0x4, "rs-544") && !pplm::active_is(0x40, "rs"));
@@ -683,4 +686,113 @@ fn a_jumbo_frame_is_one_pointer_segment() {
     let mut w = [0u8; wqe::MAX];
     assert_eq!(wqe::send(&mut w, 1, 9, &frame, 0xabcd, 0x4000), 2);
     assert_eq!(get(&w, 0x70, 30, 0) as usize, 9018 - wqe::INLINE_MAX);
+}
+
+/// A QSFP28 optic with an extended compliance code (page 0h 15:8).
+fn qsfp28(code: u32) -> pddr::Module {
+    let mut r = vec![0u8; pddr::LEN];
+    put(&mut r, 0x8, 15, 8, code);
+    put(&mut r, 0x8 + 0x4, 31, 28, 2);
+    pddr::module(&r).unwrap()
+}
+
+/// A PPLM read whose 100G field offers none and RS, with an admin and an
+/// active FEC.
+fn pplm_100g(admin: u32, active: u32) -> Vec<u8> {
+    let mut r = vec![0u8; pplm::LEN];
+    put(&mut r, 0x10, 15, 12, 0x5);
+    put(&mut r, 0x14, 15, 12, admin);
+    put(&mut r, 0x0c, 23, 0, active);
+    r
+}
+
+const ALL_100G: u32 = 1 << 20 | 1 << 21 | 1 << 22 | 1 << 23;
+
+#[test]
+fn the_100g_admin_follows_the_medium() {
+    // #28: LR4 and ER4 have no FEC, SR4/CR4/KR4 RS, in one PPLM field.
+    let cap = modes(ALL_100G, 0);
+    for (code, none) in [(3, true), (4, true), (0, false), (2, false), (6, false), (7, false), (11, false), (23, false)] {
+        let m = qsfp28(code);
+        assert_eq!(long_reach(&cap, Some(&m)), none, "code {code}");
+        let want = if none { 0x1 } else { 0x4 };
+        // Whatever the admin held before (a swapped module).
+        for before in [0, 0x1, 0x4] {
+            let mut r = pplm_100g(before, 0);
+            assert_eq!(pplm::apply(&mut r, long_reach(&cap, Some(&m))), before != want);
+            assert_eq!(get(&r, 0x14, 15, 12), want, "code {code}");
+            assert!(!fec_now(Some(&r), &cap, false, Some(&m)).failed(), "code {code}");
+        }
+    }
+    // No module known: RS, unless LR4/ER4 is all the port can run.
+    assert!(!long_reach(&cap, None));
+    assert!(long_reach(&modes(1 << 23 | 1 << 16, 0), None));
+    // A faster port with an LR4 module still gets its 100G field right.
+    let fast = Modes { cap: ALL_100G, ext_cap: 1 << 12 | 1 << 9, ..Modes::default() };
+    assert!(long_reach(&fast, Some(&qsfp28(3))));
+    // Code 3 is 25GBASE-LR on an SFP28, and nothing with no module in.
+    let mut m = qsfp28(3);
+    m.identifier = 2;
+    assert!(m.optic_100g().is_none());
+    let mut m = qsfp28(3);
+    m.cable_type = 4;
+    assert!(m.optic_100g().is_none());
+    // Only the 100G row differs, in its standard alone.
+    for (a, b) in pplm::SPEEDS.iter().zip(pplm::speeds(true)) {
+        assert_eq!((a.cap, a.admin), (b.cap, b.admin));
+        assert_eq!(a.want != b.want, a.name == "100g");
+    }
+    // A cap without the no-FEC bit: left as it was, and said.
+    let mut r = pplm_100g(0, 0);
+    put(&mut r, 0x10, 15, 12, 0x4);
+    assert!(!pplm::apply(&mut r, true));
+    let f = fec_now(Some(&r), &cap, false, Some(&qsfp28(3)));
+    assert_eq!(f, FecResult::NotOffered { field: LR4_FIELD, fec: "none", cap: 0x4 });
+}
+
+#[test]
+fn a_long_reach_port_on_the_line() {
+    let line = |modes: Modes, up, module: Option<&pddr::Module>, reg: &[u8]| {
+        let fec = fec_now(Some(reg), &modes, up, module);
+        Report { version: "0", nic: "n", port: 1, mac: [0; 6], modes, up, module, fec }.to_string()
+    };
+    let lr4 = qsfp28(3);
+    let none = pplm_100g(0x1, 0x1);
+    let l = line(modes(ALL_100G, 1 << 23), true, Some(&lr4), &none);
+    assert!(l.contains("100GBASE-LR4 100g, QSFP28 optical, fec none (standard for 100GBASE-LR4, running none), link up"), "{l}");
+    // The extended mask names lanes only; the module names the medium.
+    let l = line(Modes { ext_cap: 1 << 9, ext_oper: 1 << 9, ..Modes::default() }, true, Some(&lr4), &none);
+    assert!(l.contains("fec none (standard for 100GBASE-LR4, running none)"), "{l}");
+    // No link: the medium it will run.
+    let l = line(modes(ALL_100G, 0), false, Some(&lr4), &none);
+    assert!(l.contains("100GBASE-LR4 100g capable") && !l.contains("FAILED"), "{l}");
+    // No module known: PTYS's bit for a link, the RS media for a capability.
+    let l = line(modes(ALL_100G, 1 << 23), true, None, &none);
+    assert!(l.contains("fec none (standard for 100GBASE-LR4/ER4, running none)"), "{l}");
+    let rs = pplm_100g(0x4, 0x4);
+    let l = line(modes(ALL_100G, 0), false, None, &rs);
+    assert!(l.contains("100GBASE-KR4/SR4/CR4 100g capable, fec rs (standard for 100GBASE-KR4/SR4/CR4)"), "{l}");
+    // Single-mode, but not LR4: RS, though PTYS may give it LR4's bit.
+    let l = line(modes(ALL_100G, 1 << 23), true, Some(&qsfp28(6)), &rs);
+    assert!(l.contains("100G CWDM4 100g, QSFP28 optical, fec rs (standard for 100G CWDM4, running rs)"), "{l}");
+    // RS on an LR4 link is not the standard, and is said.
+    let l = line(modes(ALL_100G, 1 << 23), true, Some(&lr4), &rs);
+    assert!(l.contains("FEC FAILED: standard none for 100GBASE-LR4 not set: 100g-lr4 admin reads back 0x4, not 0x1"), "{l}");
+}
+
+#[test]
+fn base_t_ports_are_named_and_have_no_fec_field() {
+    for (bit, name, speed) in
+        [(26, "10GBASE-T", "10g"), (25, "1000BASE-T", "1g"), (24, "100BASE-TX", "100m"), (10, "10BASE-T", "10m"), (9, "SGMII-100M", "100m")]
+    {
+        let modes = modes(1 << bit, 1 << bit);
+        // PPLM offers nothing: no failure, since there is nothing to set.
+        let fec = fec_now(Some(&vec![0u8; pplm::LEN]), &modes, true, None);
+        assert_eq!(fec, FecResult::NoField, "{name}");
+        let l = Report { version: "0", nic: "n", port: 1, mac: [0; 6], modes, up: true, module: None, fec }.to_string();
+        assert!(l.contains(&format!("{name} {speed}, fec none (standard for {name}), link up")), "{l}");
+    }
+    // Every 10G medium at once fits the list.
+    let all = [2, 3, 4, 12, 13, 14, 26].iter().fold(0, |m, b| m | 1 << b);
+    assert!(media(&modes(all, 0), false, None).unwrap().to_string().ends_with("/T"));
 }

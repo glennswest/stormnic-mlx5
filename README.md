@@ -162,7 +162,7 @@ when the link is up, else the fastest of `eth_proto_capability`, named
 together (`25GBASE-SR/KR/CR 25g capable`). A speed Table 108 has no bit for
 (200G and up, PAM4) comes from PTYS's extended masks (docs/spec/fec.md 4). The module is PDDR's module page.
 **FEC:** at bind, before the port trains, the driver sets each speed's IEEE
-802.3 standard FEC in PPLM (25G, 50G and 100G RS(528); 10G and 40G none;
+802.3 standard FEC in PPLM (25G, 50G and 100G RS(528), but none for a 100GBASE-LR4/ER4 module; 10G and 40G none;
 PAM4 RS(544); a speed whose capability field cannot list its standard is left
 to the firmware and judged by the FEC the link runs) where the firmware offers it, reads it back, and takes the port
 down and up if it was already up. No configuration chooses it. If it cannot

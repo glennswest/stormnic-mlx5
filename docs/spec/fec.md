@@ -111,7 +111,8 @@ Info page), `page_data` from 08h. `pddr_module_info_ext`, offsets within the pag
 | 14h | 16 B | vendor_name (ASCII, space padded) |
 | 24h | 16 B | vendor_pn |
 
-Reported only; the standard FEC follows the PTYS media and speed.
+The standard FEC follows the PTYS media and speed, except on 100G over four
+NRZ lanes, where `ext_ethernet_compliance_code` (00h 15:8) decides (section 5).
 
 ## 4. PTYS's extended protocols (#9)
 
@@ -123,6 +124,31 @@ again). `layout::media` takes the Table 108 masks first and the extended ones
 for a link they do not name or a faster capability, so a ConnectX-4 or 5 reads
 as before. A bit names lanes, not the medium. The driver only reads them; the
 firmware picks the speed. **HW-CHECK:** no card with PAM4 has run it.
+
+## 5. The bits Table 108 leaves out, and 100GBASE-LR4/ER4 (#28)
+
+`ptys_reg_ext`, `eth_proto_capability`: bit 23 100GBASE-LR4/ER4, 26 10GBASE-T,
+25 1000BASE-T, 24 100BASE-TX, 10 10BASE-T, 9 SGMII at 100M. All are in
+`layout::PROTOS`. A BASE-T PHY has its own coding, so those have no PPLM field:
+nothing is set or judged, and the line says `fec none`.
+
+100GBASE-LR4 and ER4 have no FEC (802.3ba), but take their FEC from the same
+100G field as SR4/CR4/KR4, whose standard is RS (adb: bit 0 no FEC, bit 2 RS).
+The admin must be right before the port trains, when PTYS gives only what the
+port can run. So the module decides (`pddr::Module::optic_100g`): on a QSFP28
+(`cable_identifier` 0) the adb lists `ext_ethernet_compliance_code` as
+
+| Code | Medium | 100G admin |
+|---|---|---|
+| 3, 4 | 100GBASE-LR4, 100GBASE-ER4 | no FEC |
+| 6, 7, 23 | 100G CWDM4, PSM4, CLR4 | RS; not IEEE media, so this is the driver's choice. PTYS may give them bit 23, so the code goes first |
+| other | SR4, CR4, AOC, unspecified | by PTYS: RS, or no FEC if bit 23 is the only 100G medium |
+
+On an SFP28 codes 3 and 4 are 25GBASE-LR/ER, which take RS as 25G does. A CMIS
+module holds another table in that byte, so it goes by PTYS. An LR4 module
+whose code is not one of these gets RS; if it links, the line says `FEC FAILED:
+… 100g-lr4 admin reads back 0x4, not 0x1`. **HW-CHECK:** no card here has a
+100G or BASE-T port, so none of this has run.
 
 ## The line
 

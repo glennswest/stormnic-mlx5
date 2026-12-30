@@ -171,6 +171,8 @@ stormbootx boot test does not touch the shelf).
       cannot list their standard (docs/spec/fec.md 2.1, 4). Done in 46905aa + 6d762b4 (sc-build passed: check.sh, repro-check identical, 105999f7…); closed. The pin (stormbootx#299) must widen stormbootx's
       `MLX5_TAKE_OVER` with it (`same_ids`). No machine here has such a card.
 - [x] **#17 (P3):** this plan's stale boxes.
+- [ ] **#28:** PTYS bits 9, 10, 23 to 26; the 100G admin follows the module (LR4/ER4 none, else RS): `layout::long_reach`,
+      `pddr::Module::optic_100g`, docs/spec/fec.md 5. Code written; sc-build pending.
 - [ ] **#16, #26 (P2):** no code; hardware boots asked (docs/spec/metal.md, "Waiting on a run").
 
-Open: #7 (pin and a boot), #28 (PTYS bits Rev 0.40 lacks), #15, #16, #26 (boots).
+Open: #7 (pin and a boot), #28 (sc-build), #15, #16, #26 (boots).

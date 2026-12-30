@@ -916,7 +916,7 @@ Speed bits (Table 108): 31 50GBase-KR2, 30 50GBase-CR2, 29 25GBase-SR,
 18 50GBase-SR2, 16 40GBase-LR4/ER4, 15 40GBase-SR4, 14 10GBase-ER/LR,
 13 10GBase-SR, 12 10GBase-CR, 7 40GBase-KR4, 6 40GBase-CR4, 4 10GBase-KR,
 3 10GBase-KX4, 2 10GBase-CX4, 1 1000Base-KX, 0 SGMII. Bits 5, 8–11, 17, 19,
-23–26 are not listed. Admin changes take effect only at link training; force it
+23–26 are not listed; mstflint's adb names 9, 10 and 23–26 (fec.md 5). Admin changes take effect only at link training; force it
 by disabling/enabling the port (PAOS).
 
 PAOS (Tables 109/110), 16 bytes:

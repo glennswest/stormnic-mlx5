@@ -390,11 +390,25 @@ const fn pam4(bit: u32, media: &'static str, speed: &'static str, field: &'stati
     Proto { bit, media, speed, field, mbps, fec: Fec::Rs544 }
 }
 
-/// PRM Table 108, highest speed first, with each media's standard FEC.
+/// The PPLM field name of 100GBASE-LR4/ER4 (`pplm::LONG_REACH`): the 100G
+/// field, with no FEC as its standard.
+pub const LR4_FIELD: &str = "100g-lr4";
+
+/// A protocol with no PPLM field: a BASE-T PHY has its own coding (10GBASE-T
+/// its LDPC), so there is nothing to set and the standard here is none.
+const fn copper_t(bit: u32, media: &'static str, speed: &'static str, mbps: u32) -> Proto {
+    Proto { bit, media, speed, field: "", mbps, fec: Fec::None }
+}
+
+/// PRM Table 108, highest speed first, with each media's standard FEC. Bits
+/// 9, 10 and 23 to 26 are reserved in Rev 0.40 and come from the adb
+/// (`ptys_reg_ext`, `eth_proto_capability`; #28, docs/spec/fec.md 5).
 pub const PROTOS: &[Proto] = &[
     p(22, "100GBASE-KR4", "100g", 100_000, Fec::Rs),
     p(21, "100GBASE-SR4", "100g", 100_000, Fec::Rs),
     p(20, "100GBASE-CR4", "100g", 100_000, Fec::Rs),
+    // After the media whose standard is RS: `media` relies on it.
+    Proto { bit: 23, media: "100GBASE-LR4/ER4", speed: "100g", field: LR4_FIELD, mbps: 100_000, fec: Fec::None },
     p(31, "50GBASE-KR2", "50g", 50_000, Fec::Rs),
     p(30, "50GBASE-CR2", "50g", 50_000, Fec::Rs),
     p(18, "50GBASE-SR2", "50g", 50_000, Fec::Rs),
@@ -411,8 +425,13 @@ pub const PROTOS: &[Proto] = &[
     p(4, "10GBASE-KR", "10g", 10_000, Fec::None),
     p(3, "10GBASE-KX4", "10g", 10_000, Fec::None),
     p(2, "10GBASE-CX4", "10g", 10_000, Fec::None),
+    copper_t(26, "10GBASE-T", "10g", 10_000),
     p(1, "1000BASE-KX", "1g", 1_000, Fec::None),
     p(0, "SGMII", "1g", 1_000, Fec::None),
+    copper_t(25, "1000BASE-T", "1g", 1_000),
+    copper_t(24, "100BASE-TX", "100m", 100),
+    p(9, "SGMII-100M", "100m", 100, Fec::None),
+    copper_t(10, "10BASE-T", "10m", 10),
 ];
 
 /// The extended protocols, PTYS `ext_eth_proto_capability` / `_oper` (adb,
@@ -473,9 +492,9 @@ impl Modes {
 /// What the port runs, or (with no link) the fastest it can: its media, the
 /// speed and that media's standard FEC. With several media at the top speed
 /// (a capability mask), they are named together, e.g. `25GBASE-SR/KR/CR`;
-/// they share the speed's standard FEC.
+/// they share the speed's standard FEC (`media` leaves out one that does not).
 pub struct Media {
-    pub media: [&'static str; 6],
+    pub media: [&'static str; 8],
     pub count: usize,
     pub speed: &'static str,
     /// The PPLM speed field.
@@ -488,7 +507,13 @@ pub struct Media {
 /// The Table 108 masks name what they can, so a ConnectX-4 or 5 reads as it
 /// always has; the extended ones name a link those do not, and a capability
 /// faster than theirs.
-pub fn media(modes: &Modes, up: bool) -> Option<Media> {
+///
+/// 100G on four NRZ lanes has two standards: RS for SR4/CR4/KR4, none for
+/// LR4/ER4 (#28). There the module decides, when its compliance code names
+/// one (`pddr::Module::optic_100g`): it is known before the port trains, and
+/// the extended mask does not name the medium at all. With no such code it is
+/// the bit of the link, and of a capability the media that share RS.
+pub fn media(modes: &Modes, up: bool, module: Option<&pddr::Module>) -> Option<Media> {
     let top = |table, mask| fastest_in(table, mask).next().map_or(0, |p| p.mbps);
     let (table, mask, running) = if up && top(PROTOS, modes.oper) != 0 {
         (PROTOS, modes.oper, true)
@@ -499,8 +524,18 @@ pub fn media(modes: &Modes, up: bool) -> Option<Media> {
     } else {
         (PROTOS, modes.cap, false)
     };
-    let mut m = Media { media: [""; 6], count: 0, speed: "", field: "", fec: Fec::None, running };
-    for p in fastest_in(table, mask) {
+    let first = fastest_in(table, mask).next()?;
+    let mut m = Media { media: [""; 8], count: 0, speed: "", field: "", fec: Fec::None, running };
+    let four_nrz = first.field == "100g" || first.field == LR4_FIELD;
+    if let Some((name, fec)) = module.filter(|_| four_nrz).and_then(|m| m.optic_100g()) {
+        m.media[0] = name;
+        m.count = 1;
+        m.speed = first.speed;
+        m.field = if fec == Fec::None { LR4_FIELD } else { "100g" };
+        m.fec = fec;
+        return Some(m);
+    }
+    for p in fastest_in(table, mask).filter(|p| p.field != LR4_FIELD || first.field == LR4_FIELD) {
         if m.count == 0 {
             m.speed = p.speed;
             m.field = p.field;
@@ -511,7 +546,17 @@ pub fn media(modes: &Modes, up: bool) -> Option<Media> {
             m.count += 1;
         }
     }
-    (m.count != 0).then_some(m)
+    Some(m)
+}
+
+/// Is no FEC the 100G field's standard on this port (#28): the module is an
+/// LR4 or ER4 one, whatever else the port can run, or PTYS names no other
+/// medium?
+pub fn long_reach(modes: &Modes, module: Option<&pddr::Module>) -> bool {
+    match module.and_then(|m| m.optic_100g()) {
+        Some((_, fec)) => fec == Fec::None,
+        None => media(modes, false, module).is_some_and(|m| m.field == LR4_FIELD),
+    }
 }
 
 impl core::fmt::Display for Media {
@@ -601,10 +646,20 @@ pub mod pplm {
         s("1600g-pam4x8", (0x58, 31, 16), (0x60, 31, 16), RS_544_QUAD, "rs-544"),
     ];
 
+    /// The 100G field when the medium is 100GBASE-LR4/ER4, whose standard is
+    /// no FEC (802.3ba): it takes the place of `SPEEDS`' 100G row (#28).
+    pub const LONG_REACH: Speed = s(super::LR4_FIELD, (0x10, 15, 12), (0x14, 15, 12), NO_FEC, "none");
+
+    /// The speeds with the standard each has on this port.
+    pub fn speeds(long_reach: bool) -> impl Iterator<Item = &'static Speed> {
+        SPEEDS.iter().map(move |s| if long_reach && s.name == "100g" { &LONG_REACH } else { s })
+    }
+
     /// The PPLM speed field for a protocol's `field` (`layout::PROTOS`).
     pub fn for_speed(speed: &str) -> Option<&'static Speed> {
         let name = match speed {
             "10g" | "40g" => "10g/40g",
+            super::LR4_FIELD => return Some(&LONG_REACH),
             s => s,
         };
         SPEEDS.iter().find(|s| s.name == name)
@@ -651,10 +706,11 @@ pub mod pplm {
     /// (the rest of it kept, a read-modify-write). The admin of a speed
     /// that does not offer its standard is left as it is; so are both of
     /// 25G and 50G when either does not offer RS (`offered`), so the two
-    /// admins never differ because of this write. True if anything changed.
-    pub fn apply(reg: &mut [u8]) -> bool {
+    /// admins never differ because of this write. `long_reach`: the 100G
+    /// medium's standard is no FEC. True if anything changed.
+    pub fn apply(reg: &mut [u8], long_reach: bool) -> bool {
         let mut changed = false;
-        for s in SPEEDS {
+        for s in speeds(long_reach) {
             if offered(reg, s) && admin(reg, s) != s.want {
                 put(reg, s.admin.0, s.admin.1, s.admin.2, s.want);
                 changed = true;
@@ -776,7 +832,7 @@ pub mod mtu {
 /// (`page_select` 0x4.0, 8 bits; `page_data` from 0x8) and
 /// `pddr_module_info_ext` (offsets below are within the page).
 pub mod pddr {
-    use super::get;
+    use super::{get, Fec};
 
     pub const ID: u32 = 0x5031;
     pub const LEN: usize = 0x100;
@@ -788,6 +844,9 @@ pub mod pddr {
     pub struct Module {
         /// `cable_identifier`, 0x4.8.
         pub identifier: u32,
+        /// `ext_ethernet_compliance_code`, 0x0.8: SFF-8636 byte 192 of a
+        /// QSFP28, SFF-8472 byte 36 of an SFP.
+        pub compliance: u32,
         /// `cable_type`, 0x4.28.
         pub cable_type: u32,
         /// `cable_length`, 0x4.16, metres (non-CMIS).
@@ -804,6 +863,7 @@ pub mod pddr {
         let p = &reg[PAGE..];
         let mut m = Module {
             identifier: get(p, 0x04, 15, 8),
+            compliance: get(p, 0x00, 15, 8),
             cable_type: get(p, 0x04, 31, 28),
             length: get(p, 0x04, 23, 16),
             vendor: [0; 16],
@@ -812,6 +872,28 @@ pub mod pddr {
         m.vendor.copy_from_slice(&p[0x14..0x24]);
         m.pn.copy_from_slice(&p[0x24..0x34]);
         Some(m)
+    }
+
+    impl Module {
+        /// The single-mode 100G medium this module is and its FEC, if its
+        /// compliance code names one (the adb lists the codes at
+        /// `ext_ethernet_compliance_code`; #28, docs/spec/fec.md 5). QSFP28
+        /// only: on an SFP28 the same codes are 25GBASE-LR/ER, whose
+        /// standard is RS, and a CMIS module has another code table there.
+        /// Any other code (SR4, CR4, unspecified) leaves it to PTYS.
+        pub fn optic_100g(&self) -> Option<(&'static str, Fec)> {
+            if self.identifier != 0 || self.cable_type == 4 {
+                return None;
+            }
+            match self.compliance {
+                3 => Some(("100GBASE-LR4", Fec::None)),
+                4 => Some(("100GBASE-ER4", Fec::None)),
+                6 => Some(("100G CWDM4", Fec::Rs)),
+                7 => Some(("100G PSM4", Fec::Rs)),
+                23 => Some(("100G CLR4", Fec::Rs)),
+                _ => None,
+            }
+        }
     }
 
     fn identifier(v: u32) -> &'static str {
@@ -879,7 +961,7 @@ pub enum FecResult<'a> {
     /// The speed's cap field cannot list its standard (`pplm::Speed::listed`)
     /// and its admin is auto: the firmware picks, judged by what the link runs.
     Auto { field: &'static str, active: Option<u32> },
-    /// No FEC field for the speed (1G): nothing to set, the standard is none.
+    /// No FEC field for the speed (1G, BASE-T): nothing to set, the standard is none.
     NoField,
     /// The firmware offers no override of the speed's standard (its cap).
     NotOffered { field: &'static str, fec: &'static str, cap: u32 },
@@ -905,8 +987,8 @@ impl FecResult<'_> {
 /// when the link is up (`eth_proto_oper`), else of the fastest it can
 /// (`eth_proto_capability`), checked against that speed's standard. A
 /// 40G-capable port running 25G is judged on the 25G field, not 10G/40G.
-pub fn fec_now(reg: Option<&[u8]>, modes: &Modes, up: bool) -> FecResult<'static> {
-    let Some(s) = media(modes, up).and_then(|m| pplm::for_speed(m.field)) else {
+pub fn fec_now(reg: Option<&[u8]>, modes: &Modes, up: bool, module: Option<&pddr::Module>) -> FecResult<'static> {
+    let Some(s) = media(modes, up, module).and_then(|m| pplm::for_speed(m.field)) else {
         return FecResult::NoField;
     };
     let Some(r) = reg else {
@@ -955,7 +1037,7 @@ impl core::fmt::Display for Report<'_> {
             "stormnic-mlx5 {}: {} port {}: MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, ",
             self.version, self.nic, self.port, m[0], m[1], m[2], m[3], m[4], m[5]
         )?;
-        match media(&self.modes, self.up) {
+        match media(&self.modes, self.up, self.module) {
             Some(md) => {
                 write!(f, "{} {}{}, ", md, md.speed, if md.running { "" } else { " capable" })?;
                 if let Some(m) = self.module {

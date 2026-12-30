@@ -293,12 +293,12 @@ impl Eth {
                 // Read now, after the link wait, and judged at the speed the
                 // link runs (or, with no link, the fastest it can).
                 let r = read_reg(h, pci, pplm::ID, pplm::LEN).ok();
-                let res = layout::fec_now(r.as_deref(), &self.modes, self.link);
+                let res = layout::fec_now(r.as_deref(), &self.modes, self.link, self.module());
                 if let layout::FecResult::Standard { cap, admin, active } = res {
                     trace!("  PPLM now: cap {cap:#x}, admin {admin:#x}, fec_mode_active {active:#x?}");
                 }
                 if res.failed() {
-                    let at = layout::media(&self.modes, self.link).map_or("", |m| m.field);
+                    let at = layout::media(&self.modes, self.link, self.module()).map_or("", |m| m.field);
                     alarm!("stormnic-mlx5: port {LOCAL_PORT}: FEC FAILED: the {at} field does not hold its standard");
                 }
                 res
@@ -390,7 +390,7 @@ impl Eth {
         if let Ok(p) = read_reg(h, pci, REG_PTYS, 64) {
             self.modes = layout::Modes::read(&p);
         }
-        let speed = layout::media(&self.modes, up).filter(|m| m.running).map_or("", |m| m.speed);
+        let speed = layout::media(&self.modes, up, self.module()).filter(|m| m.running).map_or("", |m| m.speed);
         if up != self.link {
             note!(
                 self.link,
@@ -971,7 +971,7 @@ fn set_fec(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) -> bool {
     if let Ok(p) = read_reg(h, pci, REG_PTYS, 64) {
         e.modes = layout::Modes::read(&p);
     }
-    let speed = layout::media(&e.modes, false).map_or("", |m| m.field);
+    let speed = layout::media(&e.modes, false, e.module()).map_or("", |m| m.field);
     if pplm::for_speed(speed).is_none() {
         trace!("  FEC: no PPLM field for {speed:?}; its standard is none");
         return false;
@@ -980,14 +980,16 @@ fn set_fec(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) -> bool {
         fail(e, "PPLM read refused".into());
         return false;
     };
-    for s in pplm::SPEEDS {
+    // The 100G field's standard follows the medium (#28).
+    let long_reach = layout::long_reach(&e.modes, e.module());
+    for s in pplm::speeds(long_reach) {
         let (o, hi, lo) = s.cap;
         let cap = get(&reg, o, hi, lo);
         if cap != 0 {
             trace!("  PPLM {}: cap {cap:#x}, admin {:#x}, standard {}", s.name, pplm::admin(&reg, s), s.fec);
         }
     }
-    let changed = pplm::apply(&mut reg);
+    let changed = pplm::apply(&mut reg, long_reach);
     if changed {
         put(&mut reg, 0, 23, 16, LOCAL_PORT);
         if write_reg(h, pci, pplm::ID, &reg).is_err() {
@@ -1002,7 +1004,7 @@ fn set_fec(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) -> bool {
             }
         }
     }
-    for s in pplm::SPEEDS.iter().filter(|s| pplm::offered(&reg, s)) {
+    for s in pplm::speeds(long_reach).filter(|s| pplm::offered(&reg, s)) {
         trace!("  FEC: {} admin {:#x}, standard {} ({})", s.name, pplm::admin(&reg, s), s.fec, if changed { "set" } else { "already" });
     }
     changed
