@@ -20,20 +20,23 @@ use uefi::boot;
 use crate::cmd::BAR;
 use crate::dma::{DmaBuf, Mem, PAGE};
 use crate::hca::{self, input, Failed, Hca};
-use crate::layout::{self, cqe, get, op, pddr, pplm, put, put32, put64, wqe};
+use crate::layout::{self, cqe, get, mtu, op, pddr, pplm, put, put32, put64, wqe};
 use crate::pci::PciIo;
 
-/// The largest frame handed to or taken from the SNP: 1500 + 14 + a VLAN tag.
-pub const MAX_FRAME: usize = 1518;
+/// The largest frame ever handed to or taken from the SNP: a jumbo packet,
+/// its header and a VLAN tag. A port that passes less has a smaller one
+/// (`Eth::max_frame`, #7).
+const MAX_FRAME: usize = (mtu::JUMBO + mtu::HEADER) as usize;
 /// Receive buffer per WQE: bigger than any frame the port should pass, not
 /// only the ones the SNP hands on. The Dell's network is jumbo (switch 9216)
 /// and the vport is promiscuous, so a flooded jumbo frame reaches the RQ; one
 /// over the scatter size is a Local_Length error, which takes the RQ to ERR
 /// (PRM 7.12.7), and then nothing is received again. `snp.rs` drops whatever
-/// is over `MAX_FRAME`.
+/// is over `Eth::max_frame`, and `set_mtu` keeps the port's MTU under this.
 const RX_BUF: usize = 10 * 1024;
 /// Send copy buffer per slot: `MAX_FRAME` fits.
-const TX_BUF: usize = 2048;
+const TX_BUF: usize = 9 * 1024;
+const _: () = assert!(MAX_FRAME <= TX_BUF && MAX_FRAME < RX_BUF);
 
 /// Queue sizes (log2). The EQ carries only page requests and port events.
 const LOG_EQ: u32 = 6;
@@ -47,7 +50,6 @@ const LOG_RQ_STRIDE: u32 = 4;
 const TX_SLOTS: usize = 1 << LOG_SQ;
 
 /// Port registers (PRM 11.1, Table 104) and the local port of a PF.
-const REG_PMTU: u32 = 0x5003;
 const REG_PTYS: u32 = 0x5004;
 const REG_PAOS: u32 = 0x5006;
 const LOCAL_PORT: u32 = 1;
@@ -109,9 +111,13 @@ pub struct Eth {
     mac: [u8; 6],
     link: bool,
     speed: &'static str,
-    /// PTYS eth_proto_capability and eth_proto_oper (PRM Table 108).
-    cap: u32,
-    oper: u32,
+    /// PTYS's capability and operational protocols (PRM Table 108, and the
+    /// adb's extended ones).
+    modes: layout::Modes,
+    /// The vport's own MTU, 0 for the port's (PRM 7.3).
+    vport_mtu: u32,
+    /// The largest packet the port carries, for `MaxPacketSize` (#7).
+    mtu: u32,
     /// The standard FEC at bind (#8): set (or already so), no field for the
     /// speed, or why not.
     fec: Fec,
@@ -249,11 +255,23 @@ fn read_input(id: u32, len: usize, index: &[(usize, u32, u32, u32)]) -> Vec<u8> 
 }
 
 fn write_reg(h: &mut Hca, pci: &mut PciIo, id: u32, data: &[u8]) -> Result<(), Failed> {
+    let mut o = alloc::vec![0u8; 0x10 + data.len()];
+    h.exec(pci, &write_input(id, data), &mut o)
+}
+
+/// A write the driver can do without (PMTU): a refusal is no alarm. True if
+/// the firmware took it.
+fn write_optional(h: &mut Hca, pci: &mut PciIo, id: u32, data: &[u8]) -> bool {
+    let mut o = alloc::vec![0u8; 0x10 + data.len()];
+    h.try_exec(pci, &write_input(id, data), &mut o).is_ok()
+}
+
+/// ACCESS_REG's input for a write of `data` to `id` (docs/spec/cmd.md 6.20).
+fn write_input(id: u32, data: &[u8]) -> Vec<u8> {
     let mut i = input(op::ACCESS_REG, 0, 0x10 + data.len());
     put(&mut i, 0x08, 15, 0, id);
     i[0x10..].copy_from_slice(data);
-    let mut o = alloc::vec![0u8; 0x10 + data.len()];
-    h.exec(pci, &i, &mut o)
+    i
 }
 
 /// How writing the standard FEC went at bind (#8). Whether the port's
@@ -275,12 +293,12 @@ impl Eth {
                 // Read now, after the link wait, and judged at the speed the
                 // link runs (or, with no link, the fastest it can).
                 let r = read_reg(h, pci, pplm::ID, pplm::LEN).ok();
-                let res = layout::fec_now(r.as_deref(), self.cap, self.oper, self.link);
+                let res = layout::fec_now(r.as_deref(), &self.modes, self.link);
                 if let layout::FecResult::Standard { cap, admin, active } = res {
                     trace!("  PPLM now: cap {cap:#x}, admin {admin:#x}, fec_mode_active {active:#x?}");
                 }
                 if res.failed() {
-                    let at = layout::media(self.cap, self.oper, self.link).map_or("", |m| m.speed);
+                    let at = layout::media(&self.modes, self.link).map_or("", |m| m.field);
                     alarm!("stormnic-mlx5: port {LOCAL_PORT}: FEC FAILED: the {at} field does not hold its standard");
                 }
                 res
@@ -333,9 +351,34 @@ impl Eth {
     pub fn link_up(&self) -> bool {
         self.link
     }
-    /// PTYS (eth_proto_capability, eth_proto_oper) as last read.
-    pub fn protos(&self) -> (u32, u32) {
-        (self.cap, self.oper)
+    /// PTYS's protocols as last read.
+    pub fn modes(&self) -> layout::Modes {
+        self.modes
+    }
+    /// The largest packet, without its header: the SNP's `MaxPacketSize`.
+    pub fn mtu(&self) -> u32 {
+        self.mtu
+    }
+    /// The largest frame, with its header and a VLAN tag.
+    pub fn max_frame(&self) -> usize {
+        (self.mtu + mtu::HEADER) as usize
+    }
+
+    /// What the port passes, read once it had its chance to link: the
+    /// operational MTU may only be there then. It decides `MaxPacketSize`,
+    /// so it comes before the SNP is installed.
+    pub fn settle_mtu(&mut self, h: &mut Hca, pci: &mut PciIo) {
+        let port = read_optional(h, pci, mtu::ID, mtu::LEN, &[]).map(|r| mtu::Port::read(&r));
+        self.mtu = mtu::packet(port.as_ref(), self.vport_mtu);
+        match port {
+            Some(p) => {
+                trace!("  PMTU now: max {}, admin {}, oper {}; vport {}: packets up to {}", p.max, p.admin, p.oper, self.vport_mtu, self.mtu);
+                if p.overruns(RX_BUF as u32) {
+                    say!("stormnic-mlx5: port MTU {} is over the {RX_BUF}-byte receive buffers: a frame that long stops receive", p.oper);
+                }
+            }
+            None => trace!("  PMTU: not answered; packets up to {}", self.mtu),
+        }
     }
 
     /// PAOS oper_status and PTYS eth_proto_oper: is the link up, how fast.
@@ -345,10 +388,9 @@ impl Eth {
         };
         let up = get(&paos, 0, 3, 0) == 1;
         if let Ok(p) = read_reg(h, pci, REG_PTYS, 64) {
-            self.cap = get(&p, 0x0c, 31, 0);
-            self.oper = get(&p, 0x24, 31, 0);
+            self.modes = layout::Modes::read(&p);
         }
-        let speed = if up { layout::speed_name(self.oper) } else { "" };
+        let speed = layout::media(&self.modes, up).filter(|m| m.running).map_or("", |m| m.speed);
         if up != self.link {
             note!(
                 self.link,
@@ -568,7 +610,7 @@ impl Eth {
         if self.broken {
             return Err(Send::Broken);
         }
-        if frame.len() > MAX_FRAME || frame.len() < 14 {
+        if frame.len() > self.max_frame() || frame.len() < 14 {
             return Err(Send::TooLong);
         }
         self.poll_tx();
@@ -612,8 +654,9 @@ pub fn open(h: &mut Hca, pci: &mut PciIo) -> Result<Eth, Failed> {
         mac: [0; 6],
         link: false,
         speed: "",
-        cap: 0,
-        oper: 0,
+        modes: layout::Modes::default(),
+        vport_mtu: 0,
+        mtu: mtu::ORDINARY,
         fec: Fec::Written,
         module: None,
         dbr,
@@ -674,8 +717,8 @@ fn bring_up(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) -> Result<(), Failed> {
     h.exec(pci, &i, &mut o)?;
     e.mac.copy_from_slice(&o[0x106..0x10c]);
     let vport_inline = get(&o, 0x10, 26, 24);
-    let vport_mtu = get(&o, 0x34, 15, 0);
-    trace!("  vport: permanent MAC {}, MTU {vport_mtu}, min_wqe_inline_mode {vport_inline}", Mac(e.mac));
+    e.vport_mtu = get(&o, 0x34, 15, 0);
+    trace!("  vport: permanent MAC {}, MTU {}, min_wqe_inline_mode {vport_inline}", Mac(e.mac), e.vport_mtu);
     if e.mac == [0; 6] {
         alarm!("stormnic-mlx5: the vport has no permanent MAC address");
         return Err(Failed);
@@ -834,15 +877,7 @@ fn bring_up(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) -> Result<(), Failed> {
         e.eq.num, e.tx_cq.num, e.rx_cq.num, e.tis, e.sqn, e.rqn, e.tir, e.ft, e.fg
     );
 
-    // What the port passes (PMTU, PRM Table 106), for the first runs: the unit
-    // is a HW-CHECK (docs/spec/cmd.md) and RX_BUF assumes it stays under 10 KiB.
-    if let Some(p) = read_optional(h, pci, REG_PMTU, 16, &[]) {
-        let oper = get(&p, 0x0c, 31, 16);
-        trace!("  PMTU: max {}, admin {}, oper {oper}", get(&p, 0x04, 31, 16), get(&p, 0x08, 31, 16));
-        if oper as usize > RX_BUF {
-            say!("stormnic-mlx5: port MTU {oper} is over the {RX_BUF}-byte receive buffers: a frame that long stops receive");
-        }
-    }
+    set_mtu(e, h, pci);
 
     // What is plugged in (PDDR module info page, docs/spec/fec.md 3).
     let (o, hi, lo) = pddr::PAGE_SELECT;
@@ -879,6 +914,41 @@ fn bring_up(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) -> Result<(), Failed> {
     Ok(())
 }
 
+/// Let the port and the vport pass a jumbo packet (#7, docs/spec/cmd.md
+/// 6.21), and nothing the receive buffers cannot hold. Neither is needed for
+/// ordinary frames, so a refusal is a trace line and `settle_mtu` offers
+/// what the port passes as it is.
+fn set_mtu(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) {
+    let Some(r) = read_optional(h, pci, mtu::ID, mtu::LEN, &[]) else {
+        trace!("  PMTU: not answered");
+        return;
+    };
+    let mut port = mtu::Port::read(&r);
+    trace!("  PMTU: max {}, admin {}, oper {}", port.max, port.admin, port.oper);
+    if let Some(want) = port.wanted(RX_BUF as u32) {
+        let mut d = [0u8; mtu::LEN];
+        put(&mut d, 0, 23, 16, LOCAL_PORT);
+        put(&mut d, 0x08, 31, 16, want);
+        let ok = write_optional(h, pci, mtu::ID, &d);
+        trace!("  PMTU: admin {want} {}", if ok { "set" } else { "refused" });
+        if let Some(r) = read_optional(h, pci, mtu::ID, mtu::LEN, &[]) {
+            port = mtu::Port::read(&r);
+        }
+    }
+    if let Some(want) = mtu::vport_wanted(e.vport_mtu, &port) {
+        // field_select bit 6, mtu at 124h (steering.md 5.5).
+        let mut i = input(op::MODIFY_NIC_VPORT_CONTEXT, 0, 0x208);
+        put32(&mut i, 0x0c, 1 << 6);
+        put(&mut i, 0x124, 15, 0, want);
+        let mut o = [0u8; 16];
+        let ok = h.try_exec(pci, &i, &mut o).is_ok();
+        trace!("  vport: MTU {want} {}", if ok { "set" } else { "refused" });
+        if ok {
+            e.vport_mtu = want;
+        }
+    }
+}
+
 fn fail(e: &mut Eth, why: String) {
     alarm!("stormnic-mlx5: port {LOCAL_PORT}: FEC FAILED: {why}");
     e.fec = Fec::Failed(why);
@@ -899,10 +969,9 @@ fn paos_admin(admin: u32) -> [u8; 16] {
 /// standard is judged after the link wait (`Eth::fec`, #22).
 fn set_fec(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) -> bool {
     if let Ok(p) = read_reg(h, pci, REG_PTYS, 64) {
-        e.cap = get(&p, 0x0c, 31, 0);
-        e.oper = get(&p, 0x24, 31, 0);
+        e.modes = layout::Modes::read(&p);
     }
-    let speed = layout::media(e.cap, e.oper, false).map_or("", |m| m.speed);
+    let speed = layout::media(&e.modes, false).map_or("", |m| m.field);
     if pplm::for_speed(speed).is_none() {
         trace!("  FEC: no PPLM field for {speed:?}; its standard is none");
         return false;

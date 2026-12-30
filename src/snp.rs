@@ -60,8 +60,11 @@ pub struct Child {
     tx_logged: u32,
     /// An own frame looped back has been logged.
     own_logged: bool,
-    /// A frame over `eth::MAX_FRAME` has been logged.
+    /// A frame over `Eth::max_frame` has been logged.
     long_logged: bool,
+    /// Where `Transmit` puts a frame together: `Eth::max_frame` bytes, too
+    /// many for the stack since #7.
+    tx: Vec<u8>,
     status_calls: u32,
 }
 
@@ -213,7 +216,7 @@ impl Child {
                 state: NetworkState::STOPPED,
                 hw_address_size: 6,
                 media_header_size: 14,
-                max_packet_size: 1500,
+                max_packet_size: n.eth.mtu(),
                 nv_ram_size: 0,
                 nv_ram_access_size: 0,
                 receive_filter_mask: FILTERS,
@@ -238,6 +241,7 @@ impl Child {
             tx_logged: 0,
             own_logged: false,
             long_logged: false,
+            tx: alloc::vec![0; n.eth.max_frame()],
             status_calls: 0,
         });
         c.snp.mode = &raw mut c.mode;
@@ -614,10 +618,10 @@ unsafe extern "efiapi" fn transmit(
     if size < 14 {
         return Status::BUFFER_TOO_SMALL;
     }
-    if size > eth::MAX_FRAME {
+    if size > c.tx.len() {
         return Status::INVALID_PARAMETER;
     }
-    let mut f = [0u8; eth::MAX_FRAME];
+    let mut f = core::mem::take(&mut c.tx);
     // SAFETY: the caller passes `size` bytes.
     f[..size].copy_from_slice(unsafe { core::slice::from_raw_parts(buffer.cast::<u8>(), size) });
     if header_size != 0 {
@@ -628,7 +632,8 @@ unsafe extern "efiapi" fn transmit(
     }
     let n = unsafe { &mut *c.nic };
     let pci = unsafe { &mut *n.pci };
-    match n.eth.send(pci, &f[..size], buffer as usize) {
+    let sent = n.eth.send(pci, &f[..size], buffer as usize);
+    let st = match sent {
         Ok(()) => {
             c.log_frame("tx", &f, size);
             Status::SUCCESS
@@ -636,7 +641,9 @@ unsafe extern "efiapi" fn transmit(
         Err(Send::Full) => Status::NOT_READY,
         Err(Send::TooLong) => Status::INVALID_PARAMETER,
         Err(Send::Broken) => Status::DEVICE_ERROR,
-    }
+    };
+    c.tx = f;
+    st
 }
 
 unsafe extern "efiapi" fn receive(
@@ -664,12 +671,13 @@ unsafe extern "efiapi" fn receive(
             c.port().pop_rx();
             continue;
         }
-        if len > eth::MAX_FRAME {
-            // A jumbo frame on a jumbo network: the SNP says 1500, so no
+        let max = c.port().max_frame();
+        if len > max {
+            // Longer than MaxPacketSize says (a network's larger MTU), so no
             // caller's buffer can take it, and BUFFER_TOO_SMALL would stop
             // the queue on it.
             if !core::mem::replace(&mut c.long_logged, true) {
-                say!("stormnic-mlx5: port {} rx: {len}-byte frame is over the {} this SNP carries, dropped; no more logged", c.num(), eth::MAX_FRAME);
+                say!("stormnic-mlx5: port {} rx: {len}-byte frame is over the {} this SNP carries, dropped; no more logged", c.num(), max);
             }
             c.port().pop_rx();
             continue;

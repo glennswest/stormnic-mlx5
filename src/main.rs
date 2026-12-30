@@ -1,5 +1,5 @@
 //! stormnic-mlx5: an `EFI_SIMPLE_NETWORK_PROTOCOL` driver for the mlx5
-//! family (ConnectX-4, 4 Lx, 5, 6), in Rust.
+//! family (ConnectX-4 and later, BlueField), in Rust.
 //!
 //! The image is an EFI boot-service driver (see `build.rs`). Its entry point
 //! installs `EFI_DRIVER_BINDING_PROTOCOL` on its own image handle and returns;
@@ -60,9 +60,13 @@ use pci::PciIo;
 
 const VENDOR_MELLANOX: u16 = 0x15b3;
 
-/// The devices this driver takes (physical functions; pci.ids 2026.10.09),
-/// and what to call them in the log. The PRM covers ConnectX-4 and 4 Lx; the
-/// later families keep the same interface, and say so at Start.
+/// The devices this driver takes (physical functions; pci.ids), and what to
+/// call them in the log. The PRM covers ConnectX-4 and 4 Lx. The later
+/// families are the ones Linux's one mlx5 driver binds beside them (#9), so
+/// they are taken to keep the interface; the trace says at Start that one has
+/// not been run. Connect-IB (1011) has no Ethernet port and is left out.
+/// stormbootx's `MLX5_TAKE_OVER` must name the same IDs (its
+/// `build-nic-drivers.sh` reads them here, one to a line).
 const DEVICES: &[(u16, &str)] = &[
     (0x1013, "ConnectX-4"),
     (0x1015, "ConnectX-4 Lx"),
@@ -71,6 +75,15 @@ const DEVICES: &[(u16, &str)] = &[
     (0x101b, "ConnectX-6"),
     (0x101d, "ConnectX-6 Dx"),
     (0x101f, "ConnectX-6 Lx"),
+    (0x1021, "ConnectX-7"),
+    (0x1023, "ConnectX-8"),
+    (0x1025, "ConnectX-9"),
+    (0x1027, "ConnectX-10"),
+    (0x2101, "ConnectX-10 NVLink-C2C"),
+    (0xa2d2, "BlueField ConnectX-5"),
+    (0xa2d6, "BlueField-2 ConnectX-6 Dx"),
+    (0xa2dc, "BlueField-3 ConnectX-7"),
+    (0xa2df, "BlueField-4"),
 ];
 /// Devices this driver has been run on (docs/spec/metal.md): the ConnectX-4 Lx
 /// on C2NR0Q2 and forge1, serial 14.
@@ -266,6 +279,7 @@ unsafe extern "efiapi" fn start(
         }
     };
     eth.wait_link(&mut hca, pci, LINK_WAIT_MS);
+    eth.settle_mtu(&mut hca, pci);
 
     let nic = Box::into_raw(Box::new(Nic {
         controller,
@@ -318,19 +332,17 @@ unsafe extern "efiapi" fn start(
     // The default console output: one line per port (#8, as stormnic-mlx4#16):
     // driver, PCI location, MAC, media and speed (PTYS), module (PDDR), FEC
     // (PPLM) and link.
-    let (cap, oper) = n.eth.protos();
     let line = layout::Report {
         version: env!("CARGO_PKG_VERSION"),
         nic: &tag["stormnic-mlx5: ".len()..],
         port: n.eth.num(),
         mac: n.eth.mac(),
-        cap,
-        oper,
+        modes: n.eth.modes(),
         up: n.eth.link_up(),
         module: n.eth.module(),
         fec: n.eth.fec(&mut n.hca, pci),
     };
-    say!("{line}, SNP installed");
+    say!("{line}, SNP installed, MTU {}", n.eth.mtu());
     // Under a port with no link, the card's own account of why (#13,
     // docs/spec/linkdiag.md); a linked port stays one line (the same lines
     // go to the trace, to compare with a port that is down).

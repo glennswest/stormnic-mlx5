@@ -352,8 +352,11 @@ pub enum Fec {
     None,
     /// RS(528,514) "Clause 91" FEC: 25G (802.3by), 50G NRZ and 100G NRZ
     /// (802.3bj/bm). PAM4 media would take RS(544,514); PRM Rev 0.40 names
-    /// no PAM4 protocol, so no row here does.
+    /// no PAM4 protocol, so only `EXT_PROTOS` has such rows.
     Rs,
+    /// RS(544,514), plain or interleaved: every PAM4 speed (802.3bs, 802.3cd,
+    /// 802.3ck).
+    Rs544,
 }
 
 impl Fec {
@@ -361,6 +364,7 @@ impl Fec {
         match self {
             Fec::None => "none",
             Fec::Rs => "rs",
+            Fec::Rs544 => "rs-544",
         }
     }
 }
@@ -372,12 +376,18 @@ pub struct Proto {
     pub bit: u32,
     pub media: &'static str,
     pub speed: &'static str,
+    /// The PPLM speed field it takes its FEC from (`pplm::for_speed`).
+    pub field: &'static str,
     pub mbps: u32,
     pub fec: Fec,
 }
 
 const fn p(bit: u32, media: &'static str, speed: &'static str, mbps: u32, fec: Fec) -> Proto {
-    Proto { bit, media, speed, mbps, fec }
+    Proto { bit, media, speed, field: speed, mbps, fec }
+}
+
+const fn pam4(bit: u32, media: &'static str, speed: &'static str, field: &'static str, mbps: u32) -> Proto {
+    Proto { bit, media, speed, field, mbps, fec: Fec::Rs544 }
 }
 
 /// PRM Table 108, highest speed first, with each media's standard FEC.
@@ -405,15 +415,59 @@ pub const PROTOS: &[Proto] = &[
     p(0, "SGMII", "1g", 1_000, Fec::None),
 ];
 
-/// The protocols of a PTYS mask at its highest speed, fastest media first.
-pub fn fastest(mask: u32) -> impl Iterator<Item = &'static Proto> {
-    let top = PROTOS.iter().find(|p| mask & (1 << p.bit) != 0).map_or(0, |p| p.mbps);
-    PROTOS.iter().filter(move |p| top != 0 && p.mbps == top && mask & (1 << p.bit) != 0)
+/// The extended protocols, PTYS `ext_eth_proto_capability` / `_oper` (adb,
+/// `ptys_reg_ext`), highest speed first: what a ConnectX-6 or later runs
+/// above the Table 108 speeds (#9, docs/spec/fec.md 4). A bit names the
+/// lanes, not the medium: an optical 200G port has the same bit as a copper
+/// one.
+pub const EXT_PROTOS: &[Proto] = &[
+    pam4(23, "1.6TAUI-8/1.6TBASE-CR8/KR8", "1600g", "1600g-pam4x8", 1_600_000),
+    pam4(19, "800GAUI-8/800GBASE-CR8/KR8", "800g", "800g-pam4x8", 800_000),
+    pam4(20, "800GAUI-4/800GBASE-CR4/KR4", "800g", "800g-pam4x4", 800_000),
+    pam4(15, "400GAUI-8/400GBASE-CR8", "400g", "400g-pam4x8", 400_000),
+    pam4(16, "400GAUI-4/400GBASE-CR4", "400g", "400g-pam4x4", 400_000),
+    pam4(17, "400GAUI-2/400GBASE-CR2/KR2", "400g", "400g-pam4x2", 400_000),
+    pam4(12, "200GAUI-4/200GBASE-CR4/KR4", "200g", "200g-pam4x4", 200_000),
+    pam4(13, "200GAUI-2/200GBASE-CR2/KR2", "200g", "200g-pam4x2", 200_000),
+    pam4(14, "200GAUI-1/200GBASE-CR1/KR1", "200g", "200g-pam4x1", 200_000),
+    p(9, "CAUI-4/100GBASE-CR4/KR4", "100g", 100_000, Fec::Rs),
+    pam4(10, "100GAUI-2/100GBASE-CR2/KR2", "100g", "100g-pam4x2", 100_000),
+    pam4(11, "100GAUI-1/100GBASE-CR/KR", "100g", "100g-pam4x1", 100_000),
+    p(7, "50GAUI-2/50GBASE-CR2/KR2", "50g", 50_000, Fec::Rs),
+    pam4(8, "50GAUI-1/50GBASE-CR/KR", "50g", "50g-pam4", 50_000),
+    p(5, "XLAUI-4/XLPPI-4", "40g", 40_000, Fec::None),
+    p(6, "25GAUI-1/25GBASE-CR/KR", "25g", 25_000, Fec::Rs),
+    p(4, "XFI/XAUI-1", "10g", 10_000, Fec::None),
+    p(3, "5GBASE-R", "5g", 5_000, Fec::None),
+    p(1, "1000BASE-X/SGMII", "1g", 1_000, Fec::None),
+    p(0, "SGMII-100M", "100m", 100, Fec::None),
+    p(31, "SGMII-10M", "10m", 10, Fec::None),
+];
+
+/// The protocols of a mask at its highest speed, in `table`'s order.
+fn fastest_in(table: &'static [Proto], mask: u32) -> impl Iterator<Item = &'static Proto> {
+    let top = table.iter().find(|p| mask & (1 << p.bit) != 0).map_or(0, |p| p.mbps);
+    table.iter().filter(move |p| top != 0 && p.mbps == top && mask & (1 << p.bit) != 0)
 }
 
-/// The speed PTYS `eth_proto_oper` names (PRM Table 108), e.g. `25g`.
-pub fn speed_name(oper: u32) -> &'static str {
-    fastest(oper).next().map_or("", |p| p.speed)
+/// What PTYS says a port can run and runs: the Table 108 masks and the
+/// extended ones (0 on a card without them).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Modes {
+    /// `eth_proto_capability`, 0Ch, and `eth_proto_oper`, 24h.
+    pub cap: u32,
+    pub oper: u32,
+    /// `ext_eth_proto_capability`, 08h, and `ext_eth_proto_oper`, 20h.
+    pub ext_cap: u32,
+    pub ext_oper: u32,
+}
+
+impl Modes {
+    /// From a PTYS read (at least 28h bytes).
+    pub fn read(r: &[u8]) -> Modes {
+        let d = |off| get(r, off, 31, 0);
+        Modes { cap: d(0x0c), oper: d(0x24), ext_cap: d(0x08), ext_oper: d(0x20) }
+    }
 }
 
 /// What the port runs, or (with no link) the fastest it can: its media, the
@@ -424,17 +478,32 @@ pub struct Media {
     pub media: [&'static str; 6],
     pub count: usize,
     pub speed: &'static str,
+    /// The PPLM speed field.
+    pub field: &'static str,
     pub fec: Fec,
     /// From `eth_proto_oper` (the link), not the capability.
     pub running: bool,
 }
 
-pub fn media(cap: u32, oper: u32, up: bool) -> Option<Media> {
-    let (mask, running) = if up && !speed_name(oper).is_empty() { (oper, true) } else { (cap, false) };
-    let mut m = Media { media: [""; 6], count: 0, speed: "", fec: Fec::None, running };
-    for p in fastest(mask) {
+/// The Table 108 masks name what they can, so a ConnectX-4 or 5 reads as it
+/// always has; the extended ones name a link those do not, and a capability
+/// faster than theirs.
+pub fn media(modes: &Modes, up: bool) -> Option<Media> {
+    let top = |table, mask| fastest_in(table, mask).next().map_or(0, |p| p.mbps);
+    let (table, mask, running) = if up && top(PROTOS, modes.oper) != 0 {
+        (PROTOS, modes.oper, true)
+    } else if up && top(EXT_PROTOS, modes.ext_oper) != 0 {
+        (EXT_PROTOS, modes.ext_oper, true)
+    } else if top(EXT_PROTOS, modes.ext_cap) > top(PROTOS, modes.cap) {
+        (EXT_PROTOS, modes.ext_cap, false)
+    } else {
+        (PROTOS, modes.cap, false)
+    };
+    let mut m = Media { media: [""; 6], count: 0, speed: "", field: "", fec: Fec::None, running };
+    for p in fastest_in(table, mask) {
         if m.count == 0 {
             m.speed = p.speed;
+            m.field = p.field;
             m.fec = p.fec;
         }
         if m.count < m.media.len() {
@@ -486,28 +555,53 @@ pub mod pplm {
         /// The standard's one-hot value and its name.
         pub want: u32,
         pub fec: &'static str,
+        /// The cap field lists the standard when the firmware offers it. The
+        /// adb gives the 50G-a-lane PAM4 caps only their non-standard
+        /// low-latency FEC (bit 9), "all others are reserved": there the
+        /// standard is what auto gives, and its absence says nothing.
+        pub listed: bool,
     }
 
     const NO_FEC: u32 = 0x1;
     const RS: u32 = 0x4;
     /// RS(544,514) in the 16-bit PAM4 fields.
     const RS_544: u32 = 0x80;
+    /// The interleaved RS(544,514) of 100G on one lane (802.3ck, clause 161).
+    const RS_544_INT: u32 = 0x40;
+    /// RS(544,514) on the quad FEC engine, the one the adb gives 200G lanes.
+    const RS_544_QUAD: u32 = 0x10;
+
+    const fn s(name: &'static str, cap: (usize, u32, u32), admin: (usize, u32, u32), want: u32, fec: &'static str) -> Speed {
+        Speed { name, cap, admin, want, fec, listed: true }
+    }
+
+    const fn auto(name: &'static str, cap: (usize, u32, u32), admin: (usize, u32, u32)) -> Speed {
+        Speed { name, cap, admin, want: RS_544, fec: "rs-544", listed: false }
+    }
 
     /// Every speed whose standard FEC the driver sets: 10G/40G none,
     /// 25G/50G/100G (NRZ) RS(528), PAM4 lanes RS(544). The 25G and 50G
     /// admin fields must hold the same value (adb) - both RS here.
     pub const SPEEDS: &[Speed] = &[
-        Speed { name: "10g/40g", cap: (0x10, 3, 0), admin: (0x14, 3, 0), want: NO_FEC, fec: "none" },
-        Speed { name: "25g", cap: (0x10, 7, 4), admin: (0x14, 7, 4), want: RS, fec: "rs" },
-        Speed { name: "50g", cap: (0x10, 11, 8), admin: (0x14, 11, 8), want: RS, fec: "rs" },
-        Speed { name: "100g", cap: (0x10, 15, 12), admin: (0x14, 15, 12), want: RS, fec: "rs" },
-        Speed { name: "50g-pam4", cap: (0x1c, 15, 0), admin: (0x24, 15, 0), want: RS_544, fec: "rs-544" },
-        Speed { name: "100g-pam4x2", cap: (0x1c, 31, 16), admin: (0x24, 31, 16), want: RS_544, fec: "rs-544" },
-        Speed { name: "200g-pam4x4", cap: (0x18, 15, 0), admin: (0x20, 15, 0), want: RS_544, fec: "rs-544" },
-        Speed { name: "400g-pam4x8", cap: (0x18, 31, 16), admin: (0x20, 31, 16), want: RS_544, fec: "rs-544" },
+        s("10g/40g", (0x10, 3, 0), (0x14, 3, 0), NO_FEC, "none"),
+        s("25g", (0x10, 7, 4), (0x14, 7, 4), RS, "rs"),
+        s("50g", (0x10, 11, 8), (0x14, 11, 8), RS, "rs"),
+        s("100g", (0x10, 15, 12), (0x14, 15, 12), RS, "rs"),
+        auto("50g-pam4", (0x1c, 15, 0), (0x24, 15, 0)),
+        auto("100g-pam4x2", (0x1c, 31, 16), (0x24, 31, 16)),
+        auto("200g-pam4x4", (0x18, 15, 0), (0x20, 15, 0)),
+        auto("400g-pam4x8", (0x18, 31, 16), (0x20, 31, 16)),
+        s("100g-pam4x1", (0x2c, 15, 0), (0x48, 15, 0), RS_544_INT, "rs-544"),
+        s("200g-pam4x2", (0x2c, 31, 16), (0x48, 31, 16), RS_544, "rs-544"),
+        s("400g-pam4x4", (0x28, 15, 0), (0x44, 15, 0), RS_544, "rs-544"),
+        s("800g-pam4x8", (0x28, 31, 16), (0x44, 31, 16), RS_544, "rs-544"),
+        s("200g-pam4x1", (0x5c, 15, 0), (0x64, 15, 0), RS_544_QUAD, "rs-544"),
+        s("400g-pam4x2", (0x5c, 31, 16), (0x64, 31, 16), RS_544_QUAD, "rs-544"),
+        s("800g-pam4x4", (0x58, 15, 0), (0x60, 15, 0), RS_544_QUAD, "rs-544"),
+        s("1600g-pam4x8", (0x58, 31, 16), (0x60, 31, 16), RS_544_QUAD, "rs-544"),
     ];
 
-    /// The PPLM speed field for a PTYS speed (`layout::PROTOS`).
+    /// The PPLM speed field for a protocol's `field` (`layout::PROTOS`).
     pub fn for_speed(speed: &str) -> Option<&'static Speed> {
         let name = match speed {
             "10g" | "40g" => "10g/40g",
@@ -587,15 +681,93 @@ pub mod pplm {
             1 => "fc",
             2 => "rs",
             3 => "rs-ll",
+            4 => "rs-544-quad",
+            6 => "rs-544-int",
             7 => "rs-544",
             9 => "rs-ll-50g",
             _ => "other",
         }
     }
 
-    /// The `fec_mode_active` value that is a speed's standard.
+    /// The `fec_mode_active` value that is a speed's standard. Interleaved
+    /// RS(544,514) is RS(544,514).
     pub fn active_is(v: u32, fec: &str) -> bool {
-        active_name(v) == fec
+        match active_name(v) {
+            "rs-544-quad" | "rs-544-int" => fec == "rs-544",
+            n => n == fec,
+        }
+    }
+}
+
+/// The port's and the vport's MTU (#7): PMTU, register 0x5003 (PRM 11.1.1,
+/// Table 106), and `mtu` of the NIC vport context (PRM 7.3). Neither the PRM
+/// nor the adb says whether they count the Ethernet header, a VLAN tag and
+/// the FCS, so every sum here takes the reading that is safe for it
+/// (docs/spec/cmd.md 6.21).
+pub mod mtu {
+    use super::get;
+
+    pub const ID: u32 = 0x5003;
+    pub const LEN: usize = 16;
+    /// The SNP's `MaxPacketSize`: at most a jumbo packet, at least the
+    /// ordinary one every port carries.
+    pub const JUMBO: u32 = 9000;
+    pub const ORDINARY: u32 = 1500;
+    /// Header and VLAN tag: what a frame handed to or by the SNP adds.
+    pub const HEADER: u32 = 14 + 4;
+    /// Header, VLAN tag and FCS: what a frame on the wire adds.
+    pub const WIRE: u32 = HEADER + 4;
+
+    /// A PMTU read.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Port {
+        pub max: u32,
+        pub admin: u32,
+        pub oper: u32,
+    }
+
+    impl Port {
+        pub fn read(r: &[u8]) -> Port {
+            Port { max: get(r, 0x04, 31, 16), admin: get(r, 0x08, 31, 16), oper: get(r, 0x0c, 31, 16) }
+        }
+
+        /// What passes now. The operational MTU, or the configured one while
+        /// there is none.
+        fn passes(&self) -> u32 {
+            if self.oper != 0 { self.oper } else { self.admin }
+        }
+
+        /// The admin MTU to write, if the one there does not do: too small
+        /// for a jumbo packet by either reading, or large enough by either to
+        /// let in a frame the `rx_buf`-byte receive buffers cannot hold,
+        /// which would stop the RQ (PRM 7.12.7).
+        pub fn wanted(&self, rx_buf: u32) -> Option<u32> {
+            let want = (JUMBO + WIRE).min(self.max);
+            let short = self.admin < want;
+            let long = self.admin.max(self.oper) + WIRE > rx_buf;
+            (want != 0 && want != self.admin && (short || long)).then_some(want)
+        }
+
+        /// Could a frame longer than the receive buffers still come in?
+        pub fn overruns(&self, rx_buf: u32) -> bool {
+            self.passes() > rx_buf
+        }
+    }
+
+    /// The vport MTU to write for a port that passes `port`: none if it is
+    /// 0 ("equal to the physical port MTU") or already as large.
+    pub fn vport_wanted(vport: u32, port: &Port) -> Option<u32> {
+        let want = (JUMBO + WIRE).min(if port.admin != 0 { port.admin } else { port.oper });
+        (vport != 0 && vport < want).then_some(want)
+    }
+
+    /// The largest packet to offer (`MaxPacketSize`): what the port and the
+    /// vport pass, if they count the whole frame on the wire. With no answer
+    /// from PMTU, the ordinary one.
+    pub fn packet(port: Option<&Port>, vport: u32) -> u32 {
+        let Some(p) = port else { return ORDINARY };
+        let limit = if vport != 0 { p.passes().min(vport) } else { p.passes() };
+        limit.saturating_sub(WIRE).clamp(ORDINARY, JUMBO)
     }
 }
 
@@ -704,6 +876,9 @@ pub enum FecResult<'a> {
     /// `fec_override_cap` and `fec_override_admin` as read back, and the
     /// `fec_mode_active` read when the link is up.
     Standard { cap: u32, admin: u32, active: Option<u32> },
+    /// The speed's cap field cannot list its standard (`pplm::Speed::listed`)
+    /// and its admin is auto: the firmware picks, judged by what the link runs.
+    Auto { field: &'static str, active: Option<u32> },
     /// No FEC field for the speed (1G): nothing to set, the standard is none.
     NoField,
     /// The firmware offers no override of the speed's standard (its cap).
@@ -730,8 +905,8 @@ impl FecResult<'_> {
 /// when the link is up (`eth_proto_oper`), else of the fastest it can
 /// (`eth_proto_capability`), checked against that speed's standard. A
 /// 40G-capable port running 25G is judged on the 25G field, not 10G/40G.
-pub fn fec_now(reg: Option<&[u8]>, cap: u32, oper: u32, up: bool) -> FecResult<'static> {
-    let Some(s) = media(cap, oper, up).and_then(|m| pplm::for_speed(m.speed)) else {
+pub fn fec_now(reg: Option<&[u8]>, modes: &Modes, up: bool) -> FecResult<'static> {
+    let Some(s) = media(modes, up).and_then(|m| pplm::for_speed(m.field)) else {
         return FecResult::NoField;
     };
     let Some(r) = reg else {
@@ -740,12 +915,14 @@ pub fn fec_now(reg: Option<&[u8]>, cap: u32, oper: u32, up: bool) -> FecResult<'
     let (o, hi, lo) = s.cap;
     let cap = get(r, o, hi, lo);
     let admin = pplm::admin(r, s);
+    let active = up.then(|| {
+        let (o, hi, lo) = pplm::ACTIVE;
+        get(r, o, hi, lo)
+    });
     if admin == s.want {
-        let active = up.then(|| {
-            let (o, hi, lo) = pplm::ACTIVE;
-            get(r, o, hi, lo)
-        });
         FecResult::Standard { cap, admin, active }
+    } else if admin == 0 && !s.listed && !pplm::offered_alone(r, s) {
+        FecResult::Auto { field: s.name, active }
     } else if !pplm::offered_alone(r, s) {
         FecResult::NotOffered { field: s.name, fec: s.fec, cap }
     } else if let Some(p) = pplm::partner(s).filter(|_| !pplm::offered(r, s)) {
@@ -763,8 +940,7 @@ pub struct Report<'a> {
     pub nic: &'a str,
     pub port: u32,
     pub mac: [u8; 6],
-    pub cap: u32,
-    pub oper: u32,
+    pub modes: Modes,
     pub up: bool,
     /// What PDDR says is plugged in, if it answered.
     pub module: Option<&'a pddr::Module>,
@@ -779,7 +955,7 @@ impl core::fmt::Display for Report<'_> {
             "stormnic-mlx5 {}: {} port {}: MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, ",
             self.version, self.nic, self.port, m[0], m[1], m[2], m[3], m[4], m[5]
         )?;
-        match media(self.cap, self.oper, self.up) {
+        match media(&self.modes, self.up) {
             Some(md) => {
                 write!(f, "{} {}{}, ", md, md.speed, if md.running { "" } else { " capable" })?;
                 if let Some(m) = self.module {
@@ -791,10 +967,16 @@ impl core::fmt::Display for Report<'_> {
                         f,
                         "FEC FAILED: standard {std} for {md} set (PPLM {} cap {cap:#x} admin {admin:#x}), \
                          but the link runs {} (fec_mode_active {a:#x}), ",
-                        md.speed,
+                        md.field,
                         pplm::active_name(a)
                     )?,
-                    FecResult::Standard { active, .. } => {
+                    FecResult::Auto { field, active: Some(a) } if !pplm::active_is(a, std) => write!(
+                        f,
+                        "FEC FAILED: standard {std} for {md} is the firmware's to pick ({field} admin auto), \
+                         but the link runs {} (fec_mode_active {a:#x}), ",
+                        pplm::active_name(a)
+                    )?,
+                    FecResult::Standard { active, .. } | FecResult::Auto { active, .. } => {
                         write!(f, "fec {std} (standard for {md}")?;
                         if active.is_some() {
                             write!(f, ", running {std}")?;
@@ -834,7 +1016,7 @@ impl core::fmt::Display for Report<'_> {
 /// `pplm_reg_ext`, `pmlp_reg_ext` (docs/spec/linkdiag.md). Each type takes a
 /// whole register read (offsets as in the adb, PDDR pages from 08h).
 pub mod diag {
-    use super::{get, PROTOS};
+    use super::{get, Proto, EXT_PROTOS, PROTOS};
     use core::fmt::{self, Display, Formatter};
 
     pub const PAGE_OPERATION: u32 = 0;
@@ -1135,8 +1317,17 @@ pub mod diag {
 
     impl Display for Protos {
         fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            Named(PROTOS, self.0).fmt(f)
+        }
+    }
+
+    /// A mask's names in one of the two protocol tables.
+    struct Named(&'static [Proto], u32);
+
+    impl Display for Named {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
             let mut first = true;
-            for p in PROTOS.iter().filter(|p| self.0 & (1 << p.bit) != 0) {
+            for p in self.0.iter().filter(|p| self.1 & (1 << p.bit) != 0) {
                 write!(f, "{}{}", if first { "" } else { "," }, p.media)?;
                 first = false;
             }
@@ -1184,7 +1375,12 @@ pub mod diag {
                 get(r, 0, 30, 30),
                 an_status(an),
                 get(r, 0x2c, 3, 0),
-            )
+            )?;
+            let (cap, oper) = (get(r, 0x08, 31, 0), get(r, 0x20, 31, 0));
+            if cap != 0 {
+                write!(f, ", ext cap {}, ext oper {}", Named(EXT_PROTOS, cap), Named(EXT_PROTOS, oper))?;
+            }
+            Ok(())
         }
     }
 

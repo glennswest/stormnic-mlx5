@@ -134,15 +134,24 @@ fn cqe_ownership_follows_the_wrap_bit() {
     assert!(cqe::eqe_ready(1, 64, 6));
 }
 
+/// The Table 108 masks alone, as a ConnectX-4 Lx reads.
+fn modes(cap: u32, oper: u32) -> Modes {
+    Modes { cap, oper, ..Modes::default() }
+}
+
+fn speed_of(oper: u32) -> &'static str {
+    media(&modes(0, oper), true).filter(|m| m.running).map_or("", |m| m.speed)
+}
+
 #[test]
 fn speeds() {
-    assert_eq!(speed_name(1 << 13), "10g");
-    assert_eq!(speed_name(1 << 27), "25g");
-    assert_eq!(speed_name(1 << 1), "1g");
-    assert_eq!(speed_name(0), "");
+    assert_eq!(speed_of(1 << 13), "10g");
+    assert_eq!(speed_of(1 << 27), "25g");
+    assert_eq!(speed_of(1 << 1), "1g");
+    assert_eq!(speed_of(0), "");
     // The highest speed in the mask wins, whatever its bit number.
-    assert_eq!(speed_name(1 << 29 | 1 << 20), "100g");
-    assert_eq!(speed_name(1 << 31 | 1 << 16), "50g");
+    assert_eq!(speed_of(1 << 29 | 1 << 20), "100g");
+    assert_eq!(speed_of(1 << 31 | 1 << 16), "50g");
 }
 
 #[test]
@@ -175,18 +184,18 @@ fn standard_fec_per_media_and_speed() {
 fn media_from_oper_when_up_else_capability() {
     // ConnectX-4 Lx: capability 1G..25G; running 25GBASE-SR.
     let cap = 1 << 29 | 1 << 28 | 1 << 27 | 1 << 13 | 1 << 12 | 1 << 4 | 1 << 1;
-    let m = media(cap, 1 << 29, true).unwrap();
+    let m = media(&modes(cap, 1 << 29), true).unwrap();
     assert!(m.running);
     assert_eq!((m.to_string().as_str(), m.speed, m.fec), ("25GBASE-SR", "25g", Fec::Rs));
-    let m = media(cap, 0, false).unwrap();
+    let m = media(&modes(cap, 0), false).unwrap();
     assert!(!m.running);
     assert_eq!(m.to_string(), "25GBASE-SR/KR/CR");
     // Up at 10G: the link's media and none.
-    let m = media(cap, 1 << 12, true).unwrap();
+    let m = media(&modes(cap, 1 << 12), true).unwrap();
     assert_eq!((m.to_string().as_str(), m.fec), ("10GBASE-CR", Fec::None));
     // Up but PTYS oper empty: fall back to the capability.
-    assert!(!media(cap, 0, true).unwrap().running);
-    assert!(media(0, 0, false).is_none());
+    assert!(!media(&modes(cap, 0), true).unwrap().running);
+    assert!(media(&modes(0, 0), false).is_none());
 }
 
 fn module() -> pddr::Module {
@@ -306,7 +315,7 @@ fn pplm_speed_fields() {
     assert_eq!(pplm::active_name(0x4), "rs");
     assert_eq!(pplm::active_name(0x80), "rs-544");
     assert_eq!(pplm::active_name(0x6), "several");
-    assert_eq!(pplm::active_name(0x10), "other");
+    assert_eq!(pplm::active_name(0x20), "other");
     // The admin values the driver writes name the same mode when active.
     for s in pplm::SPEEDS {
         assert!(pplm::active_is(s.want, s.fec), "{}", s.name);
@@ -322,8 +331,7 @@ fn report_line() {
         nic: "0000:84:00.0 15b3:1015 ConnectX-4 Lx",
         port: 1,
         mac: [0x24, 0x8a, 0x07, 0x0a, 0x0b, 0x0c],
-        cap,
-        oper: 1 << 29,
+        modes: modes(cap, 1 << 29),
         up: true,
         module: Some(&m),
         // C2NR0Q2's 25G port after the write: running RS reads 0x4 (#8).
@@ -342,7 +350,7 @@ fn report_line() {
     ));
     r.fec = FecResult::Failed("PPLM write refused");
     r.up = false;
-    r.oper = 0;
+    r.modes.oper = 0;
     r.module = None;
     assert_eq!(
         r.to_string(),
@@ -352,10 +360,10 @@ fn report_line() {
     );
     r.fec = FecResult::Standard { cap: 0x7, admin: 0x4, active: None };
     assert!(r.to_string().ends_with("25g capable, fec rs (standard for 25GBASE-SR/KR/CR), no link"));
-    r.cap = 1 << 1;
+    r.modes.cap = 1 << 1;
     r.fec = FecResult::NoField;
     assert!(r.to_string().ends_with("1000BASE-KX 1g capable, fec none (standard for 1000BASE-KX), no link"));
-    r.cap = 0;
+    r.modes.cap = 0;
     assert!(r.to_string().contains("media unknown (PTYS names no protocol), FEC FAILED: no media"));
 }
 
@@ -505,32 +513,32 @@ fn fec_is_judged_at_the_speed_the_port_runs() {
     let cap = 1 << 15 | 1 << 29; // 40GBASE-SR4, 25GBASE-SR
     let oper = 1 << 29;
     let r = pplm_fec(0x1, 0x7, 0x0, 0x0);
-    assert_eq!(fec_now(Some(&r), cap, oper, true), FecResult::Admin { field: "25g", admin: 0, want: 0x4 });
+    assert_eq!(fec_now(Some(&r), &modes(cap, oper), true), FecResult::Admin { field: "25g", admin: 0, want: 0x4 });
     // With the 25G admin at RS it passes, with what the link runs.
     let r = pplm_fec(0x1, 0x7, 0x4, 0x4);
-    assert_eq!(fec_now(Some(&r), cap, oper, true), FecResult::Standard { cap: 0x7, admin: 0x4, active: Some(0x4) });
+    assert_eq!(fec_now(Some(&r), &modes(cap, oper), true), FecResult::Standard { cap: 0x7, admin: 0x4, active: Some(0x4) });
     // No link: the capability's fastest, 40G, and its field.
-    assert_eq!(fec_now(Some(&r), cap, 0, false), FecResult::Standard { cap: 0x1, admin: 0x1, active: None });
+    assert_eq!(fec_now(Some(&r), &modes(cap, 0), false), FecResult::Standard { cap: 0x1, admin: 0x1, active: None });
     // The 25G field offers no RS.
     let r = pplm_fec(0x1, 0x1, 0x0, 0x0);
-    assert_eq!(fec_now(Some(&r), cap, oper, true), FecResult::NotOffered { field: "25g", fec: "rs", cap: 0x1 });
+    assert_eq!(fec_now(Some(&r), &modes(cap, oper), true), FecResult::NotOffered { field: "25g", fec: "rs", cap: 0x1 });
     // 25G offers RS, 50G does not (finding 8a117b461612): not set, and the
     // line names the 50G cap that kept it.
     let mut r = pplm_fec(0x1, 0x7, 0x0, 0x0);
     put(&mut r, 0x10, 11, 8, 0x3);
     assert_eq!(
-        fec_now(Some(&r), cap, oper, true),
+        fec_now(Some(&r), &modes(cap, oper), true),
         FecResult::Unpaired { field: "25g", fec: "rs", cap: 0x7, partner: "50g", partner_cap: 0x3 }
     );
     // A refused read, and a speed with no field (1G).
-    assert_eq!(fec_now(None, cap, oper, true), FecResult::Failed("PPLM read refused"));
-    assert_eq!(fec_now(None, 1 << 1, 1 << 1, true), FecResult::NoField);
+    assert_eq!(fec_now(None, &modes(cap, oper), true), FecResult::Failed("PPLM read refused"));
+    assert_eq!(fec_now(None, &modes(1 << 1, 1 << 1), true), FecResult::NoField);
 }
 
 #[test]
 fn fec_failures_on_the_line() {
     let line = |fec| {
-        Report { version: "0.2.0", nic: "n", port: 1, mac: [0; 6], cap: 1 << 15 | 1 << 29, oper: 1 << 29, up: true, module: None, fec }
+        Report { version: "0.2.0", nic: "n", port: 1, mac: [0; 6], modes: modes(1 << 15 | 1 << 29, 1 << 29), up: true, module: None, fec }
             .to_string()
     };
     let a = line(FecResult::Admin { field: "25g", admin: 0, want: 0x4 });
@@ -545,4 +553,134 @@ fn fec_failures_on_the_line() {
     assert!(FecResult::Unpaired { field: "25g", fec: "rs", cap: 7, partner: "50g", partner_cap: 3 }.failed());
     assert!(FecResult::Admin { field: "25g", admin: 0, want: 4 }.failed());
     assert!(!FecResult::NoField.failed());
+}
+
+#[test]
+fn extended_protocols_name_what_table_108_cannot() {
+    // Every bit once, highest speed first, each with a PPLM field that holds
+    // the same standard (1G and below, and 5G, have none).
+    for p in EXT_PROTOS {
+        assert_eq!(EXT_PROTOS.iter().filter(|q| q.bit == p.bit).count(), 1, "bit {}", p.bit);
+        match pplm::for_speed(p.field) {
+            Some(s) => assert_eq!(s.fec, p.fec.name(), "{}", p.media),
+            None => assert!(p.mbps <= 5_000, "{}", p.media),
+        }
+    }
+    assert!(EXT_PROTOS.windows(2).all(|w| w[0].mbps >= w[1].mbps));
+
+    // PTYS's four masks (adb: 08h, 0Ch, 20h, 24h).
+    let mut r = vec![0u8; 64];
+    for (off, v) in [(0x08, 1), (0x0c, 2), (0x20, 3), (0x24, 4)] {
+        put(&mut r, off, 31, 0, v);
+    }
+    assert_eq!(Modes::read(&r), Modes { ext_cap: 1, cap: 2, ext_oper: 3, oper: 4 });
+
+    // A 200G link only the extended mask names.
+    let m = Modes { cap: 1 << 20, oper: 0, ext_cap: 1 << 12 | 1 << 9, ext_oper: 1 << 12 };
+    let up = media(&m, true).unwrap();
+    assert!(up.running);
+    assert_eq!((up.to_string().as_str(), up.speed, up.field, up.fec), ("200GAUI-4/200GBASE-CR4/KR4", "200g", "200g-pam4x4", Fec::Rs544));
+    // No link: the faster capability.
+    let down = media(&m, false).unwrap();
+    assert!(!down.running && down.speed == "200g");
+    // Where Table 108 names the link, or as fast a capability, it does so:
+    // a card this driver has run on reads as before.
+    let m = Modes { cap: 1 << 29, oper: 1 << 29, ext_cap: 1 << 6, ext_oper: 1 << 6 };
+    assert_eq!(media(&m, true).unwrap().to_string(), "25GBASE-SR");
+    assert_eq!(media(&m, false).unwrap().to_string(), "25GBASE-SR");
+}
+
+#[test]
+fn a_pam4_speed_whose_cap_cannot_list_the_standard_is_judged_by_the_link() {
+    // The adb gives fec_override_cap_200g_4x bit 9 only.
+    let m = Modes { ext_cap: 1 << 12, ext_oper: 1 << 12, ..Modes::default() };
+    let mut r = vec![0u8; pplm::LEN];
+    put(&mut r, 0x18, 15, 0, 0x200);
+    assert!(!pplm::apply(&mut r), "left to the firmware");
+    put(&mut r, 0x0c, 23, 0, 0x80);
+    let line = |fec| Report { version: "0", nic: "n", port: 1, mac: [0; 6], modes: m, up: true, module: None, fec }.to_string();
+    let f = fec_now(Some(&r), &m, true);
+    assert_eq!(f, FecResult::Auto { field: "200g-pam4x4", active: Some(0x80) });
+    assert!(!f.failed());
+    let l = line(f);
+    assert!(l.contains("200g, fec rs-544 (standard for 200GAUI-4/200GBASE-CR4/KR4, running rs-544), link up"), "{l}");
+    // The low-latency FEC is not the standard.
+    put(&mut r, 0x0c, 23, 0, 0x200);
+    let l = line(fec_now(Some(&r), &m, true));
+    assert!(l.contains("FEC FAILED") && l.contains("the link runs rs-ll-50g (fec_mode_active 0x200)"), "{l}");
+    // An admin that holds it is reported as such.
+    put(&mut r, 0x20, 15, 0, 0x200);
+    assert_eq!(fec_now(Some(&r), &m, true), FecResult::Admin { field: "200g-pam4x4", admin: 0x200, want: 0x80 });
+    // A cap that can list the standard and does not is a failure still.
+    let m = Modes { ext_cap: 1 << 13, ext_oper: 1 << 13, ..Modes::default() };
+    assert!(fec_now(Some(&vec![0u8; pplm::LEN]), &m, true).failed());
+    // 100G on one lane runs the interleaved code.
+    assert!(pplm::active_is(0x40, "rs-544") && pplm::active_is(0x10, "rs-544"));
+    assert!(!pplm::active_is(0x4, "rs-544") && !pplm::active_is(0x40, "rs"));
+}
+
+#[test]
+fn ptys_line_names_the_extended_masks() {
+    let mut r = vec![0u8; 64];
+    put(&mut r, 0x08, 31, 0, 1 << 12 | 1 << 6);
+    put(&mut r, 0x20, 31, 0, 1 << 12);
+    let s = diag::Ptys(&r).to_string();
+    assert!(s.ends_with(", ext cap 200GAUI-4/200GBASE-CR4/KR4,25GAUI-1/25GBASE-CR/KR, ext oper 200GAUI-4/200GBASE-CR4/KR4"), "{s}");
+}
+
+const RX_BUF: u32 = 10 * 1024;
+
+#[test]
+fn port_mtu_is_raised_for_jumbo_and_kept_under_the_receive_buffers() {
+    let mut r = [0u8; mtu::LEN];
+    put(&mut r, 0x04, 31, 16, 10_000);
+    put(&mut r, 0x08, 31, 16, 1522);
+    put(&mut r, 0x0c, 31, 16, 1500);
+    let p = mtu::Port::read(&r);
+    assert_eq!(p, mtu::Port { max: 10_000, admin: 1522, oper: 1500 });
+    assert_eq!(p.wanted(RX_BUF), Some(9022));
+    let port = |max, admin, oper| mtu::Port { max, admin, oper };
+    // Large enough already: left alone.
+    assert_eq!(port(10_000, 9022, 9022).wanted(RX_BUF), None);
+    assert_eq!(port(10_218, 9216, 9216).wanted(RX_BUF), None);
+    // So large that a frame of it, by the reading that leaves the header
+    // out, is over the receive buffer: brought down.
+    assert_eq!(port(10_240, 10_240, 10_240).wanted(RX_BUF), Some(9022));
+    assert!(9022 + mtu::WIRE <= RX_BUF);
+    // A port that cannot: its most, once.
+    assert_eq!(port(4096, 1522, 1522).wanted(RX_BUF), Some(4096));
+    assert_eq!(port(4096, 4096, 4096).wanted(RX_BUF), None);
+    // An empty answer writes nothing.
+    assert_eq!(port(0, 0, 0).wanted(RX_BUF), None);
+    assert!(port(12_000, 12_000, 12_000).overruns(RX_BUF));
+    assert!(!port(10_240, 9022, 0).overruns(RX_BUF));
+}
+
+#[test]
+fn packet_size_is_what_port_and_vport_both_pass() {
+    let port = |admin, oper| mtu::Port { max: 10_000, admin, oper };
+    assert_eq!(mtu::packet(Some(&port(9022, 9022)), 0), 9000);
+    assert_eq!(mtu::packet(Some(&port(9022, 9022)), 9022), 9000);
+    assert_eq!(mtu::packet(Some(&port(9216, 9216)), 0), 9000, "never more than the send buffers hold");
+    // No operational MTU without a link: the configured one.
+    assert_eq!(mtu::packet(Some(&port(9022, 0)), 0), 9000);
+    // Either one too small limits it; ordinary packets always pass.
+    assert_eq!(mtu::packet(Some(&port(9022, 4096)), 0), 4074);
+    assert_eq!(mtu::packet(Some(&port(9022, 9022)), 1500), 1500);
+    assert_eq!(mtu::packet(Some(&port(1500, 1500)), 0), 1500);
+    assert_eq!(mtu::packet(Some(&port(0, 0)), 0), 1500);
+    assert_eq!(mtu::packet(None, 0), 1500);
+    // The vport follows the port's configured MTU; 0 is already the port's.
+    assert_eq!(mtu::vport_wanted(0, &port(9022, 1500)), None);
+    assert_eq!(mtu::vport_wanted(1500, &port(9022, 1500)), Some(9022));
+    assert_eq!(mtu::vport_wanted(9022, &port(9022, 9022)), None);
+    assert_eq!(mtu::vport_wanted(1500, &port(1522, 1522)), Some(1522));
+}
+
+#[test]
+fn a_jumbo_frame_is_one_pointer_segment() {
+    let frame = vec![0x55u8; (mtu::JUMBO + mtu::HEADER) as usize];
+    let mut w = [0u8; wqe::MAX];
+    assert_eq!(wqe::send(&mut w, 1, 9, &frame, 0xabcd, 0x4000), 2);
+    assert_eq!(get(&w, 0x70, 30, 0) as usize, 9018 - wqe::INLINE_MAX);
 }
