@@ -88,7 +88,7 @@ pub struct Hca {
     /// The reserved LKey: physical addresses, no MKey (PRM 6.3).
     pub lkey: u32,
     /// PciIo attributes to put back when the driver lets go.
-    attrs: u64,
+    attrs: Option<u64>,
     /// For `quiesce`'s waits.
     tsc: cmd::Tsc,
     enabled: bool,
@@ -116,7 +116,9 @@ impl Hca {
         let name = layout::op_name(opcode);
         match r {
             Ok(()) => trace!("    {name} ({op_mod:#x}): ok"),
-            Err(e) if quiet => trace!("    {name} ({op_mod:#x}): {e}"),
+            // The command with no answer was the alarm; those after it are
+            // not sent, and not news (#30).
+            Err(e) if quiet || e == Error::Stuck => trace!("    {name} ({op_mod:#x}): {e}"),
             Err(e) => {
                 let (syn, count) = read_health(pci);
                 alarm!(
@@ -200,25 +202,33 @@ impl Hca {
         Ok(())
     }
 
-    /// Ask for every page back (MANAGE_PAGES, HCA_RETURN_PAGES) until the
-    /// firmware holds none. True when all came back.
+    /// Take up to `want` pages back (MANAGE_PAGES, HCA_RETURN_PAGES), at most
+    /// a mailbox chain's worth; how many came. Their memory stays allocated
+    /// until `close`: an allocation is freed whole.
+    fn take_pages(&mut self, pci: &mut PciIo, want: usize) -> Result<usize, Failed> {
+        let want = want.min(self.lent).min(512);
+        let mut i = input(op::MANAGE_PAGES, MANAGE_RETURN, 0x10);
+        put(&mut i, 0x0c, 31, 0, want as u32);
+        let mut o = vec![0u8; 0x10 + 8 * want];
+        self.exec(pci, &i, &mut o)?;
+        let got = get(&o, 0x08, 31, 0) as usize;
+        self.lent = self.lent.saturating_sub(got);
+        Ok(got)
+    }
+
+    /// Ask for every page back until the firmware holds none. True when all
+    /// came back.
     fn reclaim(&mut self, pci: &mut PciIo) -> bool {
         let mut rounds = 0;
         while self.lent > 0 && rounds < 1000 {
             rounds += 1;
-            let want = self.lent.min(512);
-            let mut i = input(op::MANAGE_PAGES, MANAGE_RETURN, 0x10);
-            put(&mut i, 0x0c, 31, 0, want as u32);
-            let mut o = vec![0u8; 0x10 + 8 * want];
-            if self.exec(pci, &i, &mut o).is_err() {
+            let Ok(got) = self.take_pages(pci, self.lent) else {
                 return false;
-            }
-            let got = get(&o, 0x08, 31, 0) as usize;
+            };
             if got == 0 {
                 say!("stormnic-mlx5: the firmware returned no pages; {} still lent", self.lent);
                 return false;
             }
-            self.lent = self.lent.saturating_sub(got);
         }
         trace!("    every page returned ({rounds} MANAGE_PAGES)");
         self.lent == 0
@@ -317,19 +327,30 @@ impl Hca {
     }
 }
 
+/// Put back the PCI attributes `open` found, if it could read them.
+fn restore(pci: &mut PciIo, attrs: Option<u64>) {
+    if let Some(a) = attrs {
+        let _ = pci.set_attributes(a);
+    }
+}
+
 /// Bring the function up, through the function-wide objects.
 pub fn open(pci: &mut PciIo) -> Result<Hca, Failed> {
-    let attrs = pci.get_attributes().unwrap_or(0);
+    let attrs = pci.get_attributes().ok();
     let supported = pci.supported_attributes().unwrap_or(0);
     let want = (pci::ATTR_MEMORY | pci::ATTR_BUS_MASTER | pci::ATTR_DUAL_ADDRESS_CYCLE) & supported;
     if let Err(e) = pci.enable_attributes(want) {
         alarm!("stormnic-mlx5: PCI attributes {want:#x}: {:?}", e.status());
+        restore(pci, attrs);
         return Err(Failed);
     }
 
-    let fw = cmd::read_be(pci, init::FW_REV).map_err(|_| Failed)?;
-    let rev = cmd::read_be(pci, init::CMDIF_REV).map_err(|_| Failed)?;
-    let lo = cmd::read_be(pci, init::CMDQ_LO).map_err(|_| Failed)?;
+    let mut read = |off| cmd::read_be(pci, off);
+    let (Ok(fw), Ok(rev), Ok(lo)) = (read(init::FW_REV), read(init::CMDIF_REV), read(init::CMDQ_LO)) else {
+        alarm!("stormnic-mlx5: the init segment cannot be read");
+        restore(pci, attrs);
+        return Err(Failed);
+    };
     trace!(
         "  firmware {}.{}.{}, command interface rev {}, {} command entries, stride 2^{}",
         fw & 0xffff,
@@ -344,7 +365,7 @@ pub fn open(pci: &mut PciIo) -> Result<Hca, Failed> {
         Ok(q) => q,
         Err(e) => {
             alarm!("stormnic-mlx5: command queue memory: {:?}", e.status());
-            let _ = pci.set_attributes(attrs);
+            restore(pci, attrs);
             return Err(Failed);
         }
     };
@@ -400,6 +421,10 @@ fn bring_up(h: &mut Hca, pci: &mut PciIo) -> Result<(), Failed> {
     let i = input(op::ENABLE_HCA, 0, 16);
     let mut o = [0u8; 16];
     if let Err(e) = h.try_exec(pci, &i, &mut o) {
+        if !e.refused() {
+            alarm!("stormnic-mlx5: ENABLE_HCA: {e}");
+            return Err(Failed);
+        }
         say!("stormnic-mlx5: ENABLE_HCA: {e}; the function may still be set up by another driver, resetting it");
         let mut t = input(op::TEARDOWN_HCA, 0, 16);
         put(&mut t, 0x08, 15, 0, 1);
@@ -478,7 +503,7 @@ pub fn close(mut h: Hca, pci: &mut PciIo) {
     if h.enabled {
         clean &= h.simple(pci, op::DISABLE_HCA, 0, &[]).is_ok();
     }
-    let _ = pci.set_attributes(h.attrs);
+    restore(pci, h.attrs);
     if clean {
         for c in h.chunks.drain(..) {
             // SAFETY: returned by the firmware, and the function is disabled.
@@ -488,9 +513,13 @@ pub fn close(mut h: Hca, pci: &mut PciIo) {
         unsafe { h.cmdq.free(pci) };
         trace!("stormnic-mlx5: HCA torn down, memory returned");
     } else {
+        // The kernel gets this memory in the end, and no ExitBootServices
+        // handler of ours is left to stop the device then (#30).
+        let off = pci.stop_bus_master().is_ok();
         say!(
-            "stormnic-mlx5: the HCA did not shut down cleanly; its {} pages and command queue stay allocated",
-            h.lent
+            "stormnic-mlx5: the HCA did not shut down cleanly; its {} pages and command queue stay allocated, bus mastering {}",
+            h.lent,
+            if off { "off" } else { "could NOT be turned off" }
         );
         core::mem::forget(h);
     }
@@ -559,7 +588,20 @@ pub fn page_request(h: &mut Hca, pci: &mut PciIo) {
             trace!("stormnic-mlx5: firmware page request: {n} more");
             let _ = h.give_pages(pci, n as usize);
         }
-        Ok(n) => trace!("stormnic-mlx5: firmware page request: {n} (nothing to give)"),
+        Ok(0) => trace!("stormnic-mlx5: firmware page request: none"),
+        // Negative: the firmware has pages to spare (PRM Table 133). They are
+        // taken, because MANAGE_PAGES is also what arms its next request
+        // (PRM 12.3.2, #33).
+        Ok(n) => {
+            let mut left = (n.unsigned_abs() as usize).min(h.lent);
+            trace!("stormnic-mlx5: firmware page request: {left} to take back");
+            while left > 0 {
+                match h.take_pages(pci, left) {
+                    Ok(got) if got > 0 => left = left.saturating_sub(got),
+                    _ => break,
+                }
+            }
+        }
         Err(Failed) => {}
     }
 }

@@ -441,6 +441,14 @@ Bitmask tables (columns CREATE / RST2RDY / RDY2RDY / RDY2ERR / 2RST):
 
 So RST→RDY needs `modify_bitmask = 0` and only `state = 1` in the context.
 
+**A queue in error is brought back** (#31, `eth::repair`): MODIFY ERR→RST, the
+CQ drained, counters and doorbell record 0, the RQ filled again, RST→RDY. Up to
+16 times a Start; a refused MODIFY ends it. Frames in the queue are lost.
+**HW-CHECK:** no queue has gone to error on metal, so this has not run.
+
+**Doorbell records are written in one 32-bit store** (#29): the device reads
+them whenever it likes, so four byte stores could show it half of a new counter.
+
 ---
 
 ## 7. Commands (§12.6–§12.11)

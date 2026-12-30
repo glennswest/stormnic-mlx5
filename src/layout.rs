@@ -329,6 +329,8 @@ pub mod cqe {
     /// Error CQE 34h: vendor syndrome 15:8, syndrome 7:0.
     pub const ERR_SYNDROME: usize = 0x37;
     pub const ERR_VENDOR: usize = 0x36;
+    /// Work_Request_Flushed: the WQE was in a queue already in error.
+    pub const SYNDROME_FLUSHED: u8 = 0x5;
 
     /// Is the entry the consumer counter `cc` points at software's?
     /// (PRM 7.12.3.1: owner equals the counter's wrap bit; an invalid

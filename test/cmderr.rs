@@ -14,6 +14,8 @@ fn a_completed_or_unsent_command_is_a_refusal() {
     assert!(Error::Delivery(0x01).refused());
     assert!(Error::Status(0x03, 0x1234_5678).refused());
     assert!(Error::TooLong.refused());
+    // Nothing is posted after a command with no answer (#30).
+    assert!(Error::Stuck.refused());
 }
 
 #[test]
@@ -27,6 +29,7 @@ fn a_timeout_or_failed_doorbell_is_not() {
 #[test]
 fn errors_still_say_what_happened() {
     assert_eq!(format!("{}", Error::Timeout), "timed out after 60 s");
+    assert_eq!(format!("{}", Error::Stuck), "not sent: an earlier command got no answer");
     assert_eq!(format!("{}", Error::Pci), "PCI I/O access failed");
     assert!(format!("{}", Error::Delivery(0x01)).starts_with("delivery status 0x1"));
 }

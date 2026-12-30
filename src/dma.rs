@@ -113,8 +113,15 @@ impl Mem {
     pub fn set_be16(&self, off: usize, v: u16) {
         self.write(off, &v.to_be_bytes());
     }
+    /// One store when aligned: the device reads doorbell records whenever it
+    /// likes, and four byte stores let it see half of a new counter (#29).
     pub fn set_be32(&self, off: usize, v: u32) {
-        self.write(off, &v.to_be_bytes());
+        let p = self.at::<u32>(off);
+        if p.is_aligned() {
+            unsafe { p.write_volatile(v.to_be()) }
+        } else {
+            self.write(off, &v.to_be_bytes());
+        }
     }
     pub fn set_be64(&self, off: usize, v: u64) {
         self.set_be32(off, (v >> 32) as u32);

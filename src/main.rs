@@ -311,6 +311,24 @@ unsafe extern "efiapi" fn start(
         release(nic);
         return Status::DEVICE_ERROR;
     }
+    // The default console output: one line per port (#8, as stormnic-mlx4#16):
+    // driver, PCI location, MAC, media and speed (PTYS), module (PDDR), FEC
+    // (PPLM) and link; and the card's own account of the link (#13). Read
+    // before the child is published: these are firmware commands, and an SNP
+    // user that the installation wakes sends its own (#34).
+    let line = layout::Report {
+        version: env!("CARGO_PKG_VERSION"),
+        nic: &tag["stormnic-mlx5: ".len()..],
+        port: n.eth.num(),
+        mac: n.eth.mac(),
+        modes: n.eth.modes(),
+        up: n.eth.link_up(),
+        module: n.eth.module(),
+        fec: n.eth.fec(&mut n.hca, pci),
+    };
+    let line = alloc::format!("{line}, SNP installed, MTU {}", n.eth.mtu());
+    let (up, num) = (n.eth.link_up(), n.eth.num());
+    let diagnosis = n.eth.diagnosis(&mut n.hca, pci);
     match unsafe { snp::Child::install(nic, path.cast(), agent, controller) } {
         Ok(c) => n.children.push(c),
         Err((_, None)) => {
@@ -329,26 +347,12 @@ unsafe extern "efiapi" fn start(
         }
     }
     b.nics.push(nic);
-    // The default console output: one line per port (#8, as stormnic-mlx4#16):
-    // driver, PCI location, MAC, media and speed (PTYS), module (PDDR), FEC
-    // (PPLM) and link.
-    let line = layout::Report {
-        version: env!("CARGO_PKG_VERSION"),
-        nic: &tag["stormnic-mlx5: ".len()..],
-        port: n.eth.num(),
-        mac: n.eth.mac(),
-        modes: n.eth.modes(),
-        up: n.eth.link_up(),
-        module: n.eth.module(),
-        fec: n.eth.fec(&mut n.hca, pci),
-    };
-    say!("{line}, SNP installed, MTU {}", n.eth.mtu());
+    say!("{line}");
     // Under a port with no link, the card's own account of why (#13,
     // docs/spec/linkdiag.md); a linked port stays one line (the same lines
     // go to the trace, to compare with a port that is down).
-    let up = n.eth.link_up();
-    for l in n.eth.diagnosis(&mut n.hca, pci) {
-        note!(!up, "    port {}: {l}", n.eth.num());
+    for l in diagnosis {
+        note!(!up, "    port {num}: {l}");
     }
     Status::SUCCESS
 }
@@ -436,7 +440,7 @@ fn main() -> Status {
     };
     match r {
         Ok(_) => {
-            trace!("stormnic-mlx5 {version}: driver binding installed (15b3:1013/1015/1017/1019/101b/101d/101f)");
+            trace!("stormnic-mlx5 {version}: driver binding installed for {} device IDs", DEVICES.len());
             Status::SUCCESS
         }
         Err(e) => {

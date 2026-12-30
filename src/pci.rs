@@ -17,6 +17,7 @@ const WIDTH_UINT64: u32 = 3;
 const ATTR_GET: u32 = 0;
 const ATTR_SET: u32 = 1;
 const ATTR_ENABLE: u32 = 2;
+const ATTR_DISABLE: u32 = 3;
 const ATTR_SUPPORTED: u32 = 4;
 
 /// `EFI_PCI_IO_ATTRIBUTE_*`, the ones used.
@@ -198,6 +199,14 @@ impl PciIo {
 
     pub fn set_attributes(&mut self, attributes: u64) -> uefi::Result {
         self.attributes(ATTR_SET, attributes).map(|_| ())
+    }
+
+    /// Bus Master off for good: in the bus driver's own account of the
+    /// attributes, so a later Enable turns it on again, and in the Command
+    /// register, whatever that answered (#30).
+    pub fn stop_bus_master(&mut self) -> uefi::Result {
+        let _ = self.attributes(ATTR_DISABLE, ATTR_BUS_MASTER);
+        self.bus_master_off()
     }
 
     /// `pages` 4 KiB pages of boot-services memory the device may use,

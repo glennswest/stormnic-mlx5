@@ -16,6 +16,9 @@ pub enum Error {
     Delivery(u8),
     /// Command status and syndrome in the output (Table 102, Table 128).
     Status(u8, u32),
+    /// Never posted: an earlier command got no answer, so the entry may
+    /// still be the device's (#30).
+    Stuck,
     /// Too long for the mailboxes kept.
     TooLong,
     /// A PCI I/O access to the BAR failed.
@@ -31,7 +34,7 @@ impl Error {
     /// act on the command (and DMA to what it names).
     pub fn refused(&self) -> bool {
         match self {
-            Error::Delivery(_) | Error::Status(..) | Error::TooLong => true,
+            Error::Delivery(_) | Error::Status(..) | Error::Stuck | Error::TooLong => true,
             Error::Timeout | Error::Pci => false,
         }
     }
@@ -43,6 +46,7 @@ impl core::fmt::Display for Error {
             Error::Timeout => write!(f, "timed out after {} s", TIMEOUT_MS / 1000),
             Error::Delivery(s) => write!(f, "delivery status {s:#x} ({})", layout::delivery_name(s)),
             Error::Status(s, syn) => write!(f, "status {s:#x} {} syndrome {syn:#010x}", layout::status_name(s)),
+            Error::Stuck => write!(f, "not sent: an earlier command got no answer"),
             Error::TooLong => write!(f, "too long for the mailboxes"),
             Error::Pci => write!(f, "PCI I/O access failed"),
         }

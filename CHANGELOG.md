@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### 2026-12-30 (full audit: #29 to #34)
+- **fix:** Doorbell records are written in one store; byte by byte the card could read a counter up to 255 too high (#29).
+- **fix:** A NIC that does not shut down cleanly has bus mastering turned off, since no ExitBootServices handler is left for it (#30). Nothing is posted after a failed doorbell write; commands not sent after a timeout say so, in the trace, instead of "timed out" each; the PCI attributes go back on every early failure of `hca::open`; an ENABLE_HCA with no answer is a failure at once.
+- **fix:** A send or receive queue that goes to error is reset and used again, up to 16 times (#31). `SNP.Reset` says DEVICE_ERROR when the send queue cannot be.
+- **fix:** SNP (#32): `Shutdown` and `Initialize` forget the last user's transmit buffers; a frame that a caller refuses twice for its size is dropped, not kept in front of the others; `MCastIPtoMAC` refuses an IPv6 address that is not multicast.
+- **fix:** The firmware's request to take pages back is answered, which also arms its next request (#33).
+- **fix:** `Start` reads the FEC and the diagnosis before it publishes the SNP, so no SNP user can send a command in the middle of them (#34).
+
 ### 2026-12-30 (#28)
 - **fix:** A 100GBASE-LR4/ER4 or BASE-T port no longer reads `media unknown … FEC FAILED`: PTYS bits 9, 10 and 23 to 26, which PRM Rev 0.40 leaves out, are named. PPLM's 100G admin follows the medium: no FEC for an LR4 or ER4 QSFP28 (its compliance code, read before the port trains), RS for the rest. BASE-T has no PPLM field and nothing is set for it. Host tests in `test/layout.rs`; no card here has such a port.
 - **build:** sc-build of 23bc14f passed (check.sh, repro-check identical, b7fbbca7…). stormbootx v0.54.0 pins 6d762b4 (#7, #9).

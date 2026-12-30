@@ -57,8 +57,8 @@ pub struct Cmdq {
     inbox: DmaBuf,
     outbox: DmaBuf,
     token: u8,
-    /// Set once a command has timed out: the entry may still be the
-    /// device's, so nothing more is posted.
+    /// Set once a command has timed out, or its doorbell write failed: the
+    /// entry may still be the device's, so nothing more is posted.
     stuck: bool,
 }
 
@@ -217,7 +217,7 @@ impl Cmdq {
         wait: impl FnOnce(&mut dyn FnMut() -> bool) -> bool,
     ) -> Result<(), Error> {
         if self.stuck {
-            return Err(Error::Timeout);
+            return Err(Error::Stuck);
         }
         if input.len() > MAX_IN || out.len() > MAX_OUT || input.len() < 8 || out.len() < 8 {
             return Err(Error::TooLong);
@@ -253,7 +253,10 @@ impl Cmdq {
         e.set_u8(layout::entry::STATUS_OWN, 1);
         fence(Ordering::SeqCst);
         // Doorbell vector bit 0: entry 0 (Table 8, offset 18h).
-        write_be(pci, init::DOORBELL, 1)?;
+        if let Err(e) = write_be(pci, init::DOORBELL, 1) {
+            self.stuck = true;
+            return Err(e);
+        }
 
         if !wait(&mut || e.u8(layout::entry::STATUS_OWN) & 1 == 0) {
             self.stuck = true;

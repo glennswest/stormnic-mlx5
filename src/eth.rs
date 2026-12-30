@@ -49,6 +49,14 @@ const LOG_RQ_STRIDE: u32 = 4;
 /// TX copy buffers, one per WQEBB slot (a WQE starting there uses it).
 const TX_SLOTS: usize = 1 << LOG_SQ;
 
+/// Queue states (PRM Tables 57, 63).
+const Q_RST: u32 = 0;
+const Q_RDY: u32 = 1;
+const Q_ERR: u32 = 3;
+/// How often a queue in error is brought back before the driver gives up: an
+/// error that returns every time is not one a reset cures (#31).
+const REPAIRS: u32 = 16;
+
 /// Port registers (PRM 11.1, Table 104) and the local port of a PF.
 const REG_PTYS: u32 = 0x5004;
 const REG_PAOS: u32 = 0x5006;
@@ -104,8 +112,12 @@ impl Ring {
 struct Pending {
     index: u16,
     bbs: u16,
+    /// The caller's buffer, for GetStatus; `NO_TOKEN` when nobody waits for it.
     token: usize,
 }
+
+/// No SNP caller's buffer is at 0.
+const NO_TOKEN: usize = 0;
 
 pub struct Eth {
     mac: [u8; 6],
@@ -147,8 +159,12 @@ pub struct Eth {
     rq_pc: u16,
     /// Received frames not yet taken: (slot, length).
     rx_ready: VecDeque<(u16, usize)>,
-    /// The SQ went to error; nothing more is sent.
+    /// The SQ went to error: nothing is sent until `repair` brings it back.
     broken: bool,
+    /// The RQ went to error: nothing arrives until then.
+    rx_broken: bool,
+    /// Repairs left.
+    repairs: u32,
     errors_logged: u32,
     uar_off: u64,
     lkey: u32,
@@ -202,6 +218,17 @@ fn create_id(h: &mut Hca, pci: &mut PciIo, i: &[u8]) -> Result<u32, Failed> {
     let mut o = [0u8; 16];
     h.exec(pci, i, &mut o)?;
     Ok(get(&o, 0x08, 23, 0))
+}
+
+/// MODIFY_SQ or MODIFY_RQ from one state to another, nothing else changed
+/// (docs/spec/datapath.md 6.5, 7).
+fn modify_queue(h: &mut Hca, pci: &mut PciIo, opcode: u16, id: u32, from: u32, to: u32) -> Result<(), Failed> {
+    let mut i = input(opcode, 0, 0x118);
+    put(&mut i, 0x08, 31, 28, from);
+    put(&mut i, 0x08, 23, 0, id);
+    put(&mut i, 0x20, 23, 20, to);
+    let mut o = [0u8; 16];
+    h.exec(pci, &i, &mut o)
 }
 
 fn destroy(h: &mut Hca, pci: &mut PciIo, opcode: u16, id: u32) -> bool {
@@ -429,6 +456,106 @@ impl Eth {
         self.poll_eq(h, pci);
         self.poll_tx();
         self.poll_rx();
+        self.repair(h, pci);
+    }
+
+    /// Bring a queue that went to error back (#31): any state to RST by
+    /// MODIFY, its counters to 0, then RST to RDY (PRM Figures 16 and 17,
+    /// docs/spec/datapath.md 6.5). Firmware commands, so from `poll` only.
+    fn repair(&mut self, h: &mut Hca, pci: &mut PciIo) {
+        if self.repairs == 0 || !(self.broken || self.rx_broken) {
+            return;
+        }
+        self.repairs -= 1;
+        if self.broken {
+            let r = self.repair_sq(h, pci);
+            self.repaired("send", r.is_ok());
+        }
+        if self.rx_broken {
+            let r = self.repair_rq(h, pci);
+            // Refused: its buffers go round as before, and the next error
+            // completion asks again.
+            self.rx_broken = false;
+            self.repaired("receive", r.is_ok());
+        }
+    }
+
+    fn repaired(&mut self, what: &str, ok: bool) {
+        if !ok {
+            // The queue's state is not what a second try would need.
+            self.repairs = 0;
+        }
+        say!(
+            "stormnic-mlx5: {what} queue in error, {}{}",
+            if ok { "reset" } else { "and the reset was refused" },
+            if self.repairs == 0 { "; no more resets" } else { "" }
+        );
+    }
+
+    fn repair_sq(&mut self, h: &mut Hca, pci: &mut PciIo) -> Result<(), Failed> {
+        modify_queue(h, pci, op::MODIFY_SQ, self.sqn, Q_ERR, Q_RST)?;
+        // What the queue still had to say, then what it never will: a frame
+        // it lost is as gone as one lost on the wire, and its buffer goes back.
+        self.poll_tx();
+        while let Some(p) = self.inflight.pop_front() {
+            self.retire(p.token);
+        }
+        self.sq_pc = 0;
+        self.dbr.set_be32(DBR_SQ, 0);
+        self.dbr.set_be32(DBR_SQ + 4, 0);
+        modify_queue(h, pci, op::MODIFY_SQ, self.sqn, Q_RST, Q_RDY)?;
+        self.broken = false;
+        Ok(())
+    }
+
+    fn repair_rq(&mut self, h: &mut Hca, pci: &mut PciIo) -> Result<(), Failed> {
+        modify_queue(h, pci, op::MODIFY_RQ, self.rqn, Q_ERR, Q_RST)?;
+        self.poll_rx();
+        self.rx_ready.clear();
+        self.start_rq(h, pci)
+    }
+
+    /// Fill the RQ, which is in RST, and make it RDY. The WQEs are written
+    /// first, but the doorbell record must read 0 until the RQ is RDY
+    /// (datapath.md 6.5); then it hands them all over.
+    fn start_rq(&mut self, h: &mut Hca, pci: &mut PciIo) -> Result<(), Failed> {
+        let lkey = self.lkey;
+        self.rq_pc = 0;
+        for _ in 0..1u32 << LOG_RQ {
+            self.post_rx(lkey);
+        }
+        self.dbr.set_be32(DBR_RQ, 0);
+        modify_queue(h, pci, op::MODIFY_RQ, self.rqn, Q_RST, Q_RDY)?;
+        fence(Ordering::SeqCst);
+        self.dbr.set_be32(DBR_RQ, u32::from(self.rq_pc));
+        Ok(())
+    }
+
+    /// A frame is done with: its caller may have the buffer back.
+    fn retire(&mut self, token: usize) {
+        if token != NO_TOKEN {
+            self.sent.push_back(token);
+        }
+    }
+
+    /// The SNP's user is gone, and its buffers with it: none of them may
+    /// reach the next one (#32). The frames were copied, so those still in
+    /// the queue go out.
+    pub fn forget_sent(&mut self) {
+        self.sent.clear();
+        for p in &mut self.inflight {
+            p.token = NO_TOKEN;
+        }
+    }
+
+    /// Is the send queue in error, past repair?
+    pub fn broken(&self) -> bool {
+        self.broken
+    }
+
+    /// Does a queue wait for `poll` to bring it back?
+    pub fn needs_repair(&self) -> bool {
+        self.repairs != 0 && (self.broken || self.rx_broken)
     }
 
     /// Drain the receive CQ alone: reads of host memory and one doorbell
@@ -488,8 +615,9 @@ impl Eth {
         self.dbr.set_be32(dbr, cq.cc & 0xff_ffff);
     }
 
+    /// The first error is the cause; the flushed WQEs after it are not news.
     fn log_error(&mut self, what: &str, e: &Mem) {
-        if self.errors_logged < 8 {
+        if e.u8(cqe::ERR_SYNDROME) != cqe::SYNDROME_FLUSHED && self.errors_logged < 8 {
             self.errors_logged += 1;
             say!(
                 "stormnic-mlx5: {what} completion error: syndrome {:#x} vendor {:#x}, WQE counter {}",
@@ -514,7 +642,7 @@ impl Eth {
             }
             // Completions come in order; retire everything up to this WQE.
             while let Some(p) = self.inflight.pop_front() {
-                self.sent.push_back(p.token);
+                self.retire(p.token);
                 if p.index == counter {
                     break;
                 }
@@ -538,6 +666,7 @@ impl Eth {
             } else {
                 if opcode == cqe::OP_RESP_ERR {
                     self.log_error("receive", &e);
+                    self.rx_broken = true;
                 }
                 // Give the buffer straight back.
                 self.rx_ready.push_back((slot, 0));
@@ -680,6 +809,8 @@ pub fn open(h: &mut Hca, pci: &mut PciIo) -> Result<Eth, Failed> {
         rq_pc: 0,
         rx_ready: VecDeque::new(),
         broken: false,
+        rx_broken: false,
+        repairs: REPAIRS,
         errors_logged: 0,
         uar_off: h.uar_off,
         lkey: h.lkey,
@@ -803,11 +934,7 @@ fn bring_up(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) -> Result<(), Failed> {
     pas(&mut i, 0x110, &e.sq_buf);
     e.sqn = create_id(h, pci, &i)?;
     e.made.sq = true;
-    let mut i = input(op::MODIFY_SQ, 0, 0x118);
-    put(&mut i, 0x08, 23, 0, e.sqn);
-    put(&mut i, 0x20, 23, 20, 1);
-    let mut o = [0u8; 16];
-    h.exec(pci, &i, &mut o)?;
+    modify_queue(h, pci, op::MODIFY_SQ, e.sqn, Q_RST, Q_RDY)?;
 
     // RQ (datapath.md 6.3), its buffers posted, then RST→RDY.
     let mut i = input(op::CREATE_RQ, 0, 0x110 + 8 * e.rq_buf.pages);
@@ -823,19 +950,7 @@ fn bring_up(e: &mut Eth, h: &mut Hca, pci: &mut PciIo) -> Result<(), Failed> {
     pas(&mut i, 0x110, &e.rq_buf);
     e.rqn = create_id(h, pci, &i)?;
     e.made.rq = true;
-    // The WQEs are written now, but the doorbell record must read 0 until
-    // the RQ is RDY (datapath.md 6.5); then it hands them all over.
-    let lkey = e.lkey;
-    for _ in 0..1u32 << LOG_RQ {
-        e.post_rx(lkey);
-    }
-    e.dbr.set_be32(DBR_RQ, 0);
-    let mut i = input(op::MODIFY_RQ, 0, 0x118);
-    put(&mut i, 0x08, 23, 0, e.rqn);
-    put(&mut i, 0x20, 23, 20, 1);
-    h.exec(pci, &i, &mut o)?;
-    fence(Ordering::SeqCst);
-    e.dbr.set_be32(DBR_RQ, u32::from(e.rq_pc));
+    e.start_rq(h, pci)?;
 
     // Direct TIR, own frames not looped back (datapath.md 6.2, steering.md 7).
     let mut i = input(op::CREATE_TIR, 0, 0x110);

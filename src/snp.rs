@@ -62,6 +62,8 @@ pub struct Child {
     own_logged: bool,
     /// A frame over `Eth::max_frame` has been logged.
     long_logged: bool,
+    /// The oldest frame did not fit the last caller's buffer.
+    refused: bool,
     /// Where `Transmit` puts a frame together: `Eth::max_frame` bytes, too
     /// many for the stack since #7.
     tx: Vec<u8>,
@@ -241,6 +243,7 @@ impl Child {
             tx_logged: 0,
             own_logged: false,
             long_logged: false,
+            refused: false,
             tx: alloc::vec![0; n.eth.max_frame()],
             status_calls: 0,
         });
@@ -440,6 +443,8 @@ unsafe extern "efiapi" fn initialize(this: *const SimpleNetworkProtocol, _rx_ext
     while c.port().peek_rx().is_some() {
         c.port().pop_rx();
     }
+    c.refused = false;
+    c.port().forget_sent();
     // Unicast and broadcast from the start; a caller that wants otherwise
     // says so with ReceiveFilters.
     c.mode.receive_filter_setting = ReceiveFlags::UNICAST.bits() | ReceiveFlags::BROADCAST.bits();
@@ -454,7 +459,12 @@ unsafe extern "efiapi" fn initialize(this: *const SimpleNetworkProtocol, _rx_ext
 unsafe extern "efiapi" fn reset(this: *const SimpleNetworkProtocol, _extended: Boolean) -> Status {
     let (c, _tpl) = enter!(this);
     initialized!(c);
-    // The queues run continuously; there is nothing to reinitialise.
+    // The queues run continuously; one in error is brought back by `poll`
+    // (#31), and there is nothing else to reinitialise.
+    c.poll();
+    if c.port().broken() {
+        return Status::DEVICE_ERROR;
+    }
     Status::SUCCESS
 }
 
@@ -463,6 +473,7 @@ unsafe extern "efiapi" fn shutdown(this: *const SimpleNetworkProtocol) -> Status
     initialized!(c);
     c.mode.receive_filter_setting = 0;
     c.mode.mcast_filter_count = 0;
+    c.port().forget_sent();
     c.mode.state = NetworkState::STARTED;
     trace!("stormnic-mlx5: port {} SNP: shut down", c.num());
     Status::SUCCESS
@@ -550,6 +561,9 @@ unsafe extern "efiapi" fn multicast_ip_to_mac(
     let a = unsafe { *ip.cast::<[u8; 16]>() };
     // RFC 1112 6.4 and RFC 2464 7.
     let m = if bool::from(ipv6) {
+        if a[0] != 0xff {
+            return Status::INVALID_PARAMETER;
+        }
         [0x33, 0x33, a[12], a[13], a[14], a[15]]
     } else {
         if a[0] & 0xf0 != 0xe0 {
@@ -691,9 +705,18 @@ unsafe extern "efiapi" fn receive(
         // SAFETY: the caller's buffer holds `*size` bytes.
         unsafe {
             if *size < len {
+                // Kept for a second try with a larger buffer. A caller that
+                // comes back with one still too small never will take it, and
+                // would get nothing behind it either (#32).
+                if core::mem::replace(&mut c.refused, true) {
+                    c.refused = false;
+                    c.port().pop_rx();
+                    continue;
+                }
                 *size = len;
                 return Status::BUFFER_TOO_SMALL;
             }
+            c.refused = false;
             mem.read(0, core::slice::from_raw_parts_mut(buffer.cast::<u8>(), len));
             *size = len;
             if !header_size.is_null() {
@@ -730,7 +753,9 @@ unsafe extern "efiapi" fn wait_notify(event: Event, ctx: *mut c_void) {
     // queued). The receive CQ only: the EQ's page requests and port changes
     // are firmware commands, which wait for Receive or GetStatus (#19).
     c.port().poll_receive();
-    if c.port().rx_ready() {
+    // A queue in error too: only Receive or GetStatus can bring it back, and
+    // a caller that waits here would call neither (#31).
+    if c.port().rx_ready() || c.port().needs_repair() {
         let _ = unsafe { (bs().signal_event)(event) };
     }
 }
