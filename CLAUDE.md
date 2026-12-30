@@ -1,7 +1,7 @@
 # CLAUDE.md — stormnic-mlx5
 
 A `no_std` UEFI driver giving firmware an `EFI_SIMPLE_NETWORK_PROTOCOL` for
-Mellanox ConnectX-4 / 4 Lx / 5 / 6 Ethernet (the Linux `mlx5` family). It is
+Mellanox ConnectX-4 and later and BlueField Ethernet (the Linux `mlx5` family). It is
 loaded by stormbootx from `\stormboot\drivers` on its rustnic media, on
 machines whose firmware has no UEFI driver for the NIC. The first target is
 the Dell R230 test machine (C2NR0Q2), which carries a ConnectX-4 Lx
@@ -91,7 +91,7 @@ stormbootx boot test does not touch the shelf).
 - [x] stormbootx build with this driver, and a way past FlexBoot: stormbootx#131 done in v0.37.0 (pin 66de545,
       `prefer_media_drivers = virtio,mlx5` on the verbose test medium `stormbootx-mlx5test`). No source change here
       since 66de545, so the pin is current.
-- [ ] **P0 (owner, 2026-11-14).** The first metal run comes by canary promotion (the master's): the rustnic medium with
+- [x] **P0 (owner, 2026-11-14), done: serial 12 and 14 (#1 closed).** The first metal run comes by canary promotion (the master's): the rustnic medium with
       this driver and its take-over goes canary-only to C2NR0Q2's MAC, then forge1's. Its console is posted on #1.
 - [x] **FEC at bind (owner, 2026-11-14; #8):** the standard FEC per media/speed (25G/50G/100G RS, 10G/40G none, PAM4
       RS-544) via PPLM (read-modify-write, read back, PAOS down/up if it was up), module from PDDR, one line per port
@@ -105,12 +105,12 @@ stormbootx boot test does not touch the shelf).
         `FEC FAILED … runs other`: `fec_mode_active` is a bitmask (adb), read as an index. Fixed (#8): bitmask
         decode, raw PPLM/fec_mode_active values on the line. Re-pin in stormbootx after sc-build.
   - [x] **#12 closed (verified on metal, serial 14):** No DHCP lease over this driver's SNP on C2NR0Q2 (frames come in, none accepted): #1's P0, the receive path.
-    #12, in progress (2026-11-14): microdns g16 logged all 60 of forge1's DISCOVERs, each offered at once, so TX
+    #12, how it was found (2026-11-14): microdns g16 logged all 60 of forge1's DISCOVERs, each offered at once, so TX
     is sound. `SNP.Receive` never drains the receive CQ; only GetStatus does, and stormbootx calls GetStatus only
     before a transmit. So OFFER n reaches smoltcp after DISCOVER n+1 has changed the xid, and is dropped. Fix:
     Receive and WaitForPacket poll the CQ themselves. Done in 9d86045 (sc-build passed); pin asked on stormbootx#216;
     waits on that pin and the master's canary boot for `leased` on an mlx5 port.
-- [ ] **#13 (P0, owner 2026-11-14: "get the driver to tell us why :80 is down"):** forge1 84:00.0 has no link
+- [x] **#13 (closed 2026-11-15; its lines on metal are #16) (P0, owner 2026-11-14: "get the driver to tell us why :80 is down"):** forge1 84:00.0 has no link
       (RS set, QSFPTEK optic read; down under FlexBoot too), :81 is up. Under a port with no link, print the card's
       own account, one line per register group: PDDR troubleshooting (monitor_opcode + firmware message), operation
       info (phy_mngr/eth_an FSMs, neg mode, loopback), link-down info, module monitors (V, C, rx/tx power, bias) and
@@ -126,7 +126,7 @@ stormbootx boot test does not touch the shelf).
       NVMe/TCP namespace and start the bootloader over this driver; forge1 02:24Z 2026-11-15 leases on :80 with both
       ports up and hands off to Linux. Pinned in stormbootx (d11b572).
 - [x] HW-CHECKs a working bring-up settles in `docs/spec/metal.md`, `TESTED` = 15b3:1015, README table (e3b442b,
-      sc-build passed). Values only a verbose trace shows wait on #13's verbose forge1 boot.
+      sc-build passed). Values only a verbose trace shows wait on #16's verbose forge1 boot.
 - [x] Said on stormbootx#73 (2026-11-15) that it passes, for the default `STORMNIC_DRIVERS`; #1 closed.
 
 - [x] **#18 (P1, review finding 21b5b4e705e4):** keep MANAGE_PAGES pages on a timeout / failed doorbell
@@ -163,5 +163,14 @@ stormbootx boot test does not touch the shelf).
       the kernel log's milliseconds for the call (stormkernel#1167: 2 to 2.4 min before). The promotion to the Dell's
       stick waits on the owner's override (stormbootx#289).
 
-Open: #15 (above). Deferred (owner, 2026-12-26; none is a stability risk): jumbo frames (#7, stormbootx#165), link
-diagnosis seen on metal (#16), stale work-plan boxes (#17), more device IDs (#9).
+- [ ] **#7 (P2):** jumbo frames. Port admin MTU 9022 by PMTU (brought down where it lets in more than the 10 KiB
+      receive buffers), vport MTU with it, 9 KiB send buffers, `MaxPacketSize` = what both pass − 22, 1500 to 9000
+      (`layout::mtu`, `eth::set_mtu`/`settle_mtu`, `test/layout.rs`; docs/spec/cmd.md 6.21). Code in 46905aa;
+      BUILD. Left: the pin, one C2NR0Q2 boot with `mtu 9000`.
+- [ ] **#9 (P3):** ConnectX-7 to 10 and BlueField IDs, PTYS's extended speeds, PPLM's PAM4 fields and the caps that
+      cannot list their standard (docs/spec/fec.md 2.1, 4). Code in 46905aa; BUILD. The pin must widen stormbootx's
+      `MLX5_TAKE_OVER` with it (`same_ids`). No machine here has such a card.
+- [x] **#17 (P3):** this plan's stale boxes.
+- [ ] **#16, #26 (P2):** no code; hardware boots asked (docs/spec/metal.md, "Waiting on a run").
+
+Open: #7, #9 (pin and a boot), #15, #16, #26 (boots).

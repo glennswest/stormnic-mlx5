@@ -923,7 +923,7 @@ pub fn fec_now(reg: Option<&[u8]>, modes: &Modes, up: bool) -> FecResult<'static
         FecResult::Standard { cap, admin, active }
     } else if admin == 0 && !s.listed && !pplm::offered_alone(r, s) {
         FecResult::Auto { field: s.name, active }
-    } else if !pplm::offered_alone(r, s) {
+    } else if s.listed && !pplm::offered_alone(r, s) {
         FecResult::NotOffered { field: s.name, fec: s.fec, cap }
     } else if let Some(p) = pplm::partner(s).filter(|_| !pplm::offered(r, s)) {
         let (o, hi, lo) = p.cap;

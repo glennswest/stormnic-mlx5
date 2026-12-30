@@ -876,7 +876,25 @@ PMTU (Tables 105/106), 16 bytes:
 | 0x08 | 31:16 | admin_mtu | RW | Configured MTU (≤ max_mtu) |
 | 0x0C | 31:16 | oper_mtu | RO | Actual MTU; larger packets dropped |
 
-MTU unit (bytes? incl. L2 header/FCS?) — **HW-CHECK**.
+MTU unit (bytes? incl. L2 header/FCS?) — **HW-CHECK**. mstflint's adb
+(`pmtu_reg_ext`) has the same fields and does not say either; it adds that a
+NIC's oper_mtu "may be smaller than admin_mtu".
+
+**What the driver does (#7; `layout::mtu`, `eth::set_mtu`, `settle_mtu`),
+safe by either reading.** A jumbo frame is 9000 + 22 bytes on the wire (header
+14, VLAN tag 4, FCS 4).
+
+1. Before the port trains: write admin_mtu = min(9022, max_mtu) if admin is
+   smaller, or if admin or oper + 22 is over the 10 KiB receive buffers (a
+   frame longer than its buffer stops the RQ, PRM 7.12.7).
+2. If the vport's `mtu` is neither 0 (the port's) nor that large, raise it to
+   the port's admin (steering.md 5.5, field_select bit 6).
+3. After the link wait, read PMTU again. `MaxPacketSize` = min(oper, vport)
+   − 22, within 1500 to 9000; admin stands in for an oper of 0.
+
+A refused read or write is a trace line, and the packet size is what the port
+passes as it is, at least 1500. If the unit turns out to leave the header
+out, the sum is 22 bytes low, never high.
 
 PTYS (Tables 107/108), 64 bytes (0x00–0x3C):
 

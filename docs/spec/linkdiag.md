@@ -46,7 +46,7 @@ read is an ACCESS_REG query, so the diagnosis cannot change the port.
   the firmware holds the port in AN is `eth_an_fsm_state` / `an_status`.
 - PMLP width 0, or PAOS admin not up: our bring-up.
 
-## HW-CHECKs (forge1 boot)
+## HW-CHECKs (verbose forge1 boot, #16)
 
 1. The module page's power fields: which resolution? The line gives each
    lane in the dBm read (s16) and the uW read; :81 (up, light arriving) gives

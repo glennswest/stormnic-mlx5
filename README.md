@@ -1,8 +1,8 @@
 # stormnic-mlx5
 
 A UEFI driver, in Rust (`no_std`), that gives firmware an
-`EFI_SIMPLE_NETWORK_PROTOCOL` for **Mellanox mlx5 Ethernet: ConnectX-4,
-ConnectX-4 Lx, ConnectX-5, ConnectX-6**. stormbootx loads it from
+`EFI_SIMPLE_NETWORK_PROTOCOL` for **Mellanox mlx5 Ethernet: ConnectX-4
+and later, and BlueField**; it has run on the ConnectX-4 Lx only. stormbootx loads it from
 `\stormboot\drivers` on its rustnic media so it can boot over these NICs
 without iPXE or a vendor option ROM. It is a sibling of stormnic-ixgbe,
 stormnic-mlx4 and stormnic-virtio, built and pinned the same way (stormbootx
@@ -35,8 +35,22 @@ before ENABLE_HCA (`docs/spec/cmd.md` HW-CHECK 6).
 | 15b3:101b | ConnectX-6 (MT28908) | not yet |
 | 15b3:101d | ConnectX-6 Dx (MT2892) | not yet |
 | 15b3:101f | ConnectX-6 Lx (MT2894) | not yet |
+| 15b3:1021 | ConnectX-7 (MT2910) | not yet |
+| 15b3:1023 | ConnectX-8 | not yet |
+| 15b3:1025 | ConnectX-9 | not yet |
+| 15b3:1027 | ConnectX-10 | not yet |
+| 15b3:2101 | ConnectX-10 NVLink-C2C | not yet |
+| 15b3:a2d2 | BlueField, integrated ConnectX-5 | not yet |
+| 15b3:a2d6 | BlueField-2, integrated ConnectX-6 Dx | not yet |
+| 15b3:a2dc | BlueField-3, integrated ConnectX-7 | not yet |
+| 15b3:a2df | BlueField-4, integrated controller | not yet |
 
-Physical functions only, checked against pci.ids (2026.10.09). Each port of
+The PRM below covers the first two rows. The others are the functions Linux
+drives with the same driver, taken to keep the same interface (#9); no run has
+shown it for them yet. Connect-IB (1011) has no Ethernet port and virtual
+functions are not taken.
+
+Physical functions only, checked against pci.ids (December 2026). Each port of
 an mlx5 card is its own PCI function, so each gets its own SNP.
 
 **Written from the public PRM only:** *Mellanox Adapters Programmer's
@@ -71,7 +85,7 @@ the crate is MIT ([`NOTICE`](NOTICE)).
 - `src/eth.rs`: the vport (admin up, permanent MAC, own MAC in the unicast
   list, promiscuous), one EQ for page requests, port changes and CQ errors,
   a send CQ/SQ behind a TIS, a receive CQ/RQ (256 × 10 KiB, so a jumbo frame cannot put the RQ in
-  error) behind a direct TIR with self-loopback off, and a NIC RX flow table whose match-all entry
+  error), the port's and the vport's MTU raised for jumbo packets, behind a direct TIR with self-loopback off, and a NIC RX flow table whose match-all entry
   forwards to the TIR. Link and speed from PAOS/PTYS. All polled.
 - `src/snp.rs`: the SNP on a child handle with a MAC device path.
 
@@ -100,10 +114,13 @@ is meant to be byte-reproducible like stormnic-mlx4's (`scripts/rustc-remap.sh`,
   `Start`, and a child the firmware will not let go of (a consumer still has
   its SNP open) stays published and allocated, NIC with it, until a later
   `Stop` withdraws it.
-- **SNP:** MaxPacketSize 1500 (jumbo, 9000, is #7), MediaHeaderSize 14, receive filters unicast,
+- **SNP:** MaxPacketSize up to 9000 (#7): what the port and the vport pass,
+  less 22 bytes for header, VLAN tag and FCS, at least 1500; it is fixed when
+  the SNP is installed. The caller picks its MTU from it (stormbootx: DHCP
+  option 26, 1500 without one). MediaHeaderSize 14, receive filters unicast,
   broadcast and up to 16 multicast addresses, applied in software (the
-  hardware delivers every frame the vport takes), a frame over 1518 bytes is
-  dropped and logged once, MAC not changeable,
+  hardware delivers every frame the vport takes), a frame over
+  MaxPacketSize + 18 bytes is dropped and logged once, MAC not changeable,
   `MediaPresent` from port-change events and PAOS, `WaitForPacket`,
   `MCastIpToMac`. VLAN tags are kept. Own frames are not looped back (TIR
   self-loopback off); one that is, is dropped and logged once.
@@ -137,15 +154,17 @@ Quiet by default: one line per port (#8): driver and version, PCI location,
 ID and name, MAC, media and speed, module, FEC, link,
 
 ```
-stormnic-mlx5 0.1.0: 0000:02:00.0 15b3:1015 ConnectX-4 Lx port 1: MAC xx:xx:xx:xx:xx:xx, 25GBASE-SR 25g, SFP28/SFP+ optical <vendor> <part>, fec rs (standard for 25GBASE-SR, running rs), link up, SNP installed
+stormnic-mlx5 0.1.0: 0000:02:00.0 15b3:1015 ConnectX-4 Lx port 1: MAC xx:xx:xx:xx:xx:xx, 25GBASE-SR 25g, SFP28/SFP+ optical <vendor> <part>, fec rs (standard for 25GBASE-SR, running rs), link up, SNP installed, MTU 9000
 ```
 
 The media and speed come from PTYS (PRM 11.1.2, Table 108): `eth_proto_oper`
 when the link is up, else the fastest of `eth_proto_capability`, named
-together (`25GBASE-SR/KR/CR 25g capable`). The module is PDDR's module page.
+together (`25GBASE-SR/KR/CR 25g capable`). A speed Table 108 has no bit for
+(200G and up, PAM4) comes from PTYS's extended masks (docs/spec/fec.md 4). The module is PDDR's module page.
 **FEC:** at bind, before the port trains, the driver sets each speed's IEEE
 802.3 standard FEC in PPLM (25G, 50G and 100G RS(528); 10G and 40G none;
-PAM4 RS(544)) where the firmware offers it, reads it back, and takes the port
+PAM4 RS(544); a speed whose capability field cannot list its standard is left
+to the firmware and judged by the FEC the link runs) where the firmware offers it, reads it back, and takes the port
 down and up if it was already up. No configuration chooses it. If it cannot
 (`PPLM … refused`, the firmware does not offer the standard, an admin that
 differs, or a link running another FEC), the line says `FEC FAILED: …` and an
@@ -181,7 +200,7 @@ pages lent, the vport state and the data-path object numbers.
 `scripts/test-host.sh` runs the host tests of the UEFI-free code
 (`test/layout.rs`: bit fields, command header, entry and mailbox signatures,
 send WQE construction, CQE/EQE ownership, PTYS speeds and media, the standard FEC per media, PPLM's
-read-modify-write, PDDR's module page, the per-port report line, the no-link diagnosis lines; `test/trace.rs`: the
+read-modify-write, the extended protocols, the port MTU and packet size, PDDR's module page, the per-port report line, the no-link diagnosis lines; `test/trace.rs`: the
 replay ring).
 
 On metal: only the Dell (C2NR0Q2) and forge1 (R6415) have an mlx5 card, and no

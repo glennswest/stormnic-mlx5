@@ -76,4 +76,18 @@ Open: 2, 3, 5, 8, 9, 10, 11 (promiscuous mode hides 2, 3 and 5).
 ### fec.md, linkdiag.md
 
 `fec.md` HW-CHECK 5 is answered there (#8). `linkdiag.md`'s lines are traced
-only on a linked port, so they wait on the verbose forge1 boot of #13.
+only on a linked port, so they wait on the verbose forge1 boot of #16.
+
+## Waiting on a run
+
+| What | Issue | The console must show |
+|---|---|---|
+| ExitBootServices in bounded time | #15 | the kernel's milliseconds for the call, both ports up after it |
+| Jumbo packets | #7 | `SNP installed, MTU 9000`; the lease line `mtu 9000 (DHCP option 26)`; the attach completes. Verbose: `PMTU: max …, admin …, oper …` and `PMTU now: …` (the unit, cmd.md 6.21) |
+| 25G/50G FEC pair, publish order | #26 | the FEC part of both port lines with no `Unpaired` text, a lease on each port |
+| Diagnosis lines on a linked port | #16 | verbose, forge1: PDDR, PTYS, PAOS, PPLM and PMLP lines answered |
+
+C2NR0Q2 has leased and booted over 343c359 (stormbootx 0.50.1) many times since
+2026-12-24, by stormbootx's syslog, so #19's publish order and `Receive`
+work there. That log starts after the driver's own port lines, so the FEC part
+of #26 is not in it.

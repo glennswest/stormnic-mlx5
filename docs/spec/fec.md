@@ -82,6 +82,22 @@ C2NR0Q2 ports (ConnectX-4 Lx, 25GBASE-SR, link up; install C2NR0Q2-1794677894).
 follows the adb's "(bitmask)", and the line now carries the raw value to
 confirm it on the next run (HW-CHECK 5).
 
+### 2.1 The fields above 100G (#9)
+
+| Speed (lanes) | Cap | Admin | Standard |
+|---|---|---|---|
+| 50G ×1, 100G ×2, 200G ×4, 400G ×8 | 1Ch, 18h (table above) | 24h, 20h | RS(544,514), bit 7 |
+| 100G ×1 / 200G ×2 | 2Ch 15:0 / 31:16 | 48h 15:0 / 31:16 | interleaved RS(544), bit 6 / bit 7 |
+| 400G ×4 / 800G ×8 | 28h 15:0 / 31:16 | 44h 15:0 / 31:16 | bit 7 |
+| 800G ×4 / 1.6T ×8 | 58h 15:0 / 31:16 | 60h 15:0 / 31:16 | RS(544) on the quad engine, bit 4 |
+| 200G ×1 / 400G ×2 | 5Ch 15:0 / 31:16 | 64h 15:0 / 31:16 | bit 4 |
+
+For the first row the adb's cap fields define bit 9 only (the low-latency
+RS(272,257+1)), "all others are reserved", though the admin fields take bit 7.
+So a cap without bit 7 does not mean the standard is missing: the admin stays
+auto (`FecResult::Auto`), and the line fails only if the link runs something
+else. `fec_mode_active` bits 4 and 6 (quad, interleaved) count as RS(544).
+
 ## 3. PDDR — Port Diagnostics Database, 0x5031, 0x100 bytes
 
 `pddr_reg_ext`: local_port 00h 23:16, `page_select` 04h 7:0 (index; 3 = Module
@@ -97,10 +113,21 @@ Info page), `page_data` from 08h. `pddr_module_info_ext`, offsets within the pag
 
 Reported only; the standard FEC follows the PTYS media and speed.
 
+## 4. PTYS's extended protocols (#9)
+
+`ptys_reg_ext`: `ext_eth_proto_capability` 08h, `ext_eth_proto_admin` 14h,
+`ext_eth_proto_oper` 20h. Table 108 has no bit for a PAM4 speed; these do
+(`layout::EXT_PROTOS`: bit 8 50G ×1, 10/11 100G ×2/×1, 12/13/14 200G ×4/×2/×1,
+15/16/17 400G ×8/×4/×2, 19/20 800G ×8/×4, 23 1.6T ×8, and the older speeds
+again). `layout::media` takes the Table 108 masks first and the extended ones
+for a link they do not name or a faster capability, so a ConnectX-4 or 5 reads
+as before. A bit names lanes, not the medium. The driver only reads them; the
+firmware picks the speed. **HW-CHECK:** no card with PAM4 has run it.
+
 ## The line
 
 ```
-stormnic-mlx5 0.1.0: 0000:84:00.0 15b3:1015 ConnectX-4 Lx port 1: MAC …, 25GBASE-SR 25g, SFP28/SFP+ optical FS SFP-25GSR-85, fec rs (standard for 25GBASE-SR, running rs), link up, SNP installed
+stormnic-mlx5 0.1.0: 0000:84:00.0 15b3:1015 ConnectX-4 Lx port 1: MAC …, 25GBASE-SR 25g, SFP28/SFP+ optical FS SFP-25GSR-85, fec rs (standard for 25GBASE-SR, running rs), link up, SNP installed, MTU 9000
 ```
 
 ## HW-CHECKs (first metal run)
