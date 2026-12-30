@@ -165,12 +165,12 @@ stormbootx boot test does not touch the shelf).
 
 - [ ] **#7 (P2):** jumbo frames. Port admin MTU 9022 by PMTU (brought down where it lets in more than the 10 KiB
       receive buffers), vport MTU with it, 9 KiB send buffers, `MaxPacketSize` = what both pass − 22, 1500 to 9000
-      (`layout::mtu`, `eth::set_mtu`/`settle_mtu`, `test/layout.rs`; docs/spec/cmd.md 6.21). Code in 46905aa;
-      BUILD. Left: the pin, one C2NR0Q2 boot with `mtu 9000`.
-- [ ] **#9 (P3):** ConnectX-7 to 10 and BlueField IDs, PTYS's extended speeds, PPLM's PAM4 fields and the caps that
-      cannot list their standard (docs/spec/fec.md 2.1, 4). Code in 46905aa; BUILD. The pin must widen stormbootx's
+      (`layout::mtu`, `eth::set_mtu`/`settle_mtu`, `test/layout.rs`; docs/spec/cmd.md 6.21). Done in 46905aa + 6d762b4 (sc-build passed: check.sh, repro-check identical, 105999f7…).
+      Left: the pin (stormbootx#299), one C2NR0Q2 boot with `mtu 9000`.
+- [x] **#9 (P3):** ConnectX-7 to 10 and BlueField IDs, PTYS's extended speeds, PPLM's PAM4 fields and the caps that
+      cannot list their standard (docs/spec/fec.md 2.1, 4). Done in 46905aa + 6d762b4 (sc-build passed: check.sh, repro-check identical, 105999f7…); closed. The pin (stormbootx#299) must widen stormbootx's
       `MLX5_TAKE_OVER` with it (`same_ids`). No machine here has such a card.
 - [x] **#17 (P3):** this plan's stale boxes.
 - [ ] **#16, #26 (P2):** no code; hardware boots asked (docs/spec/metal.md, "Waiting on a run").
 
-Open: #7, #9 (pin and a boot), #15, #16, #26 (boots).
+Open: #7 (pin and a boot), #28 (PTYS bits Rev 0.40 lacks), #15, #16, #26 (boots).

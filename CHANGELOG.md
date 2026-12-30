@@ -5,6 +5,7 @@
 ### 2026-12-29 (#7, #9, #17)
 - **feat:** Jumbo frames (#7): the SNP reports `MaxPacketSize` 9000 where the port and the vport pass it. The port's admin MTU (PMTU) goes to 9022, or down to it where it would let in a frame longer than the 10 KiB receive buffers, the vport's follows, and send buffers are 9 KiB. After the link wait the packet size is what both pass less 22 bytes, 1500 to 9000; a refused register leaves the ordinary behaviour. The port line ends `SNP installed, MTU 9000`. `Transmit` builds its frame in a buffer of the child, no longer on the stack. Host tests in `test/layout.rs`. Not run on a card yet.
 - **feat:** ConnectX-7, 8, 9, 10 (1021, 1023, 1025, 1027, 2101) and BlueField 1 to 4 (a2d2, a2d6, a2dc, a2df) are taken (#9). Speeds PRM Table 108 has no bit for (PAM4, 200G and up) are named from PTYS's extended masks, with their PPLM fields. A PAM4 speed whose capability field cannot list RS(544) is left to the firmware and judged by the FEC the link runs, so it is no false `FEC FAILED`. None of these cards has been run.
+- **build:** sc-build of 6d762b4 passed (check.sh, repro-check identical, 105999f7…).
 - **docs:** Work plan boxes that were done are ticked (#17); docs/spec/metal.md lists what waits on a run.
 
 ### 2026-12-29 (#15)
