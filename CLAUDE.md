@@ -166,13 +166,15 @@ stormbootx boot test does not touch the shelf).
 - [ ] **#7 (P2):** jumbo frames. Port admin MTU 9022 by PMTU (brought down where it lets in more than the 10 KiB
       receive buffers), vport MTU with it, 9 KiB send buffers, `MaxPacketSize` = what both pass − 22, 1500 to 9000
       (`layout::mtu`, `eth::set_mtu`/`settle_mtu`, `test/layout.rs`; docs/spec/cmd.md 6.21). Done in 46905aa + 6d762b4 (sc-build passed: check.sh, repro-check identical, 105999f7…).
-      Left: the pin (stormbootx#299), one C2NR0Q2 boot with `mtu 9000`.
+      Pinned in stormbootx v0.54.0 (stormbootx#299).
+      Left: one C2NR0Q2 boot of it with `mtu 9000`.
 - [x] **#9 (P3):** ConnectX-7 to 10 and BlueField IDs, PTYS's extended speeds, PPLM's PAM4 fields and the caps that
       cannot list their standard (docs/spec/fec.md 2.1, 4). Done in 46905aa + 6d762b4 (sc-build passed: check.sh, repro-check identical, 105999f7…); closed. The pin (stormbootx#299) must widen stormbootx's
       `MLX5_TAKE_OVER` with it (`same_ids`). No machine here has such a card.
 - [x] **#17 (P3):** this plan's stale boxes.
-- [ ] **#28:** PTYS bits 9, 10, 23 to 26; the 100G admin follows the module (LR4/ER4 none, else RS): `layout::long_reach`,
-      `pddr::Module::optic_100g`, docs/spec/fec.md 5. Code written; sc-build pending.
+- [x] **#28:** PTYS bits 9, 10, 23 to 26; the 100G admin follows the module (LR4/ER4 none, else RS): `layout::long_reach`,
+      `pddr::Module::optic_100g`, docs/spec/fec.md 5. Done in 23bc14f (sc-build passed: check.sh, repro-check
+      identical, b7fbbca7…); closed. No machine here has such a port.
 - [ ] **#16, #26 (P2):** no code; hardware boots asked (docs/spec/metal.md, "Waiting on a run").
 
-Open: #7 (pin and a boot), #28 (sc-build), #15, #16, #26 (boots).
+Open: #7, #15, #16, #26, each for a hardware boot; no code left in any.

@@ -4,6 +4,7 @@
 
 ### 2026-12-30 (#28)
 - **fix:** A 100GBASE-LR4/ER4 or BASE-T port no longer reads `media unknown … FEC FAILED`: PTYS bits 9, 10 and 23 to 26, which PRM Rev 0.40 leaves out, are named. PPLM's 100G admin follows the medium: no FEC for an LR4 or ER4 QSFP28 (its compliance code, read before the port trains), RS for the rest. BASE-T has no PPLM field and nothing is set for it. Host tests in `test/layout.rs`; no card here has such a port.
+- **build:** sc-build of 23bc14f passed (check.sh, repro-check identical, b7fbbca7…). stormbootx v0.54.0 pins 6d762b4 (#7, #9).
 
 ### 2026-12-29 (#7, #9, #17)
 - **feat:** Jumbo frames (#7): the SNP reports `MaxPacketSize` 9000 where the port and the vport pass it. The port's admin MTU (PMTU) goes to 9022, or down to it where it would let in a frame longer than the 10 KiB receive buffers, the vport's follows, and send buffers are 9 KiB. After the link wait the packet size is what both pass less 22 bytes, 1500 to 9000; a refused register leaves the ordinary behaviour. The port line ends `SNP installed, MTU 9000`. `Transmit` builds its frame in a buffer of the child, no longer on the stack. Host tests in `test/layout.rs`. Not run on a card yet.
