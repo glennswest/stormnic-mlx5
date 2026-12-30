@@ -9,6 +9,7 @@
 - **fix:** SNP (#32): `Shutdown` and `Initialize` forget the last user's transmit buffers; a frame that a caller refuses twice for its size is dropped, not kept in front of the others; `MCastIPtoMAC` refuses an IPv6 address that is not multicast.
 - **fix:** The firmware's request to take pages back is answered, which also arms its next request (#33).
 - **fix:** `Start` reads the FEC and the diagnosis before it publishes the SNP, so no SNP user can send a command in the middle of them (#34).
+- **build:** sc-build of ed8e06f passed (check.sh, repro-check identical, 877fa936…).
 
 ### 2026-12-30 (#28)
 - **fix:** A 100GBASE-LR4/ER4 or BASE-T port no longer reads `media unknown … FEC FAILED`: PTYS bits 9, 10 and 23 to 26, which PRM Rev 0.40 leaves out, are named. PPLM's 100G admin follows the medium: no FEC for an LR4 or ER4 QSFP28 (its compliance code, read before the port trains), RS for the rest. BASE-T has no PPLM field and nothing is set for it. Host tests in `test/layout.rs`; no card here has such a port.

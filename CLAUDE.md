@@ -175,9 +175,10 @@ stormbootx boot test does not touch the shelf).
 - [x] **#28:** PTYS bits 9, 10, 23 to 26; the 100G admin follows the module (LR4/ER4 none, else RS): `layout::long_reach`,
       `pddr::Module::optic_100g`, docs/spec/fec.md 5. Done in 23bc14f (sc-build passed: check.sh, repro-check
       identical, b7fbbca7…); closed. No machine here has such a port.
-- [ ] **#29 to #34 (full audit, 2026-12-30):** one-store doorbell records, bus mastering off after an unclean close, queue
+- [x] **#29 to #34 (full audit, 2026-12-30):** one-store doorbell records, bus mastering off after an unclean close, queue
       reset after an error, SNP buffers and sizes, negative page requests, no command after the SNP is published.
-      Code written; sc-build pending.
+      Done in ed8e06f (sc-build passed: check.sh, repro-check identical, 877fa936…); closed. Not run on a card: the first
+      boot of a pin with it (stormbootx#300) must still lease, attach and hand off as before.
 - [ ] **#16, #26 (P2):** no code; hardware boots asked (docs/spec/metal.md, "Waiting on a run").
 
 Open: #7, #15, #16, #26, each for a hardware boot; no code left in any.
